@@ -1,0 +1,62 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "windows",
+      "hidden": true,
+      "inherits": "base",
+      "generator": "Ninja",
+      "toolchainFile": "${sourceDir}/cmake/llvm-mingw.cmake",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
+      "name": "windows-x64",
+      "displayName": "Windows x64",
+      "inherits": "windows",
+      "cacheVariables": { "EARTH_ARCH": "x64" }
+    },
+    {
+      "name": "windows-arm64",
+      "displayName": "Windows arm64",
+      "inherits": "windows",
+      "cacheVariables": { "EARTH_ARCH": "arm64" }
+    },
+    {
+      "name": "linux-arm64",
+      "displayName": "Linux arm64, built on an x64 machine",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/linux-arm64.cmake",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "linux",
+      "displayName": "Linux, for the processor it is built on",
+      "inherits": "base",
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-x64", "configurePreset": "windows-x64" },
+    { "name": "windows-arm64", "configurePreset": "windows-arm64" },
+    { "name": "linux", "configurePreset": "linux" },
+    { "name": "linux-arm64", "configurePreset": "linux-arm64" }
+  ],
+  "testPresets": [
+    { "name": "windows-x64", "configurePreset": "windows-x64", "output": { "outputOnFailure": true } },
+    { "name": "windows-arm64", "configurePreset": "windows-arm64", "output": { "outputOnFailure": true } },
+    { "name": "linux", "configurePreset": "linux", "output": { "outputOnFailure": true } }
+  ],
+  "packagePresets": [
+    { "name": "windows-x64", "configurePreset": "windows-x64" },
+    { "name": "windows-arm64", "configurePreset": "windows-arm64" },
+    { "name": "linux", "configurePreset": "linux" },
+    { "name": "linux-arm64", "configurePreset": "linux-arm64" }
+  ]
+}

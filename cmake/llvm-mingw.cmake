@@ -1,0 +1,26 @@
+# Uses the portable compiler in toolchain/. EARTH_ARCH is x64 or arm64; either can be built on either.
+set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES EARTH_ARCH)
+set(CMAKE_SYSTEM_NAME Windows)
+if(EARTH_ARCH STREQUAL "arm64")
+    set(CMAKE_SYSTEM_PROCESSOR ARM64)
+    set(triple aarch64-w64-mingw32)
+else()
+    set(CMAKE_SYSTEM_PROCESSOR AMD64)
+    set(triple x86_64-w64-mingw32)
+endif()
+
+file(GLOB llvm "${CMAKE_CURRENT_LIST_DIR}/../toolchain/llvm-mingw-*")
+if(NOT llvm)
+    message(FATAL_ERROR "toolchain/ has no llvm-mingw-* folder")
+endif()
+list(GET llvm -1 llvm)
+cmake_path(NORMAL_PATH llvm)
+set(CMAKE_C_COMPILER "${llvm}/bin/${triple}-clang.exe")
+set(CMAKE_CXX_COMPILER "${llvm}/bin/${triple}-clang++.exe")
+set(CMAKE_RC_COMPILER "${llvm}/bin/${triple}-windres.exe")
+
+# SDL's ready-made package for this compiler has no arm64 version, so there SDL is built from source.
+if(NOT EARTH_ARCH STREQUAL "arm64")
+    file(GLOB sdl "${CMAKE_CURRENT_LIST_DIR}/../toolchain/SDL3-*/${triple}")
+    list(APPEND CMAKE_PREFIX_PATH ${sdl})
+endif()

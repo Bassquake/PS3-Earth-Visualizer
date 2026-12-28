@@ -1,0 +1,195 @@
+# Builds the globe program for Windows and Linux on x64 and arm64.
+#
+# First, on Windows: extract_qrc.ps1, convert_shaders.ps1, compile_shaders.ps1 and prepare_textures.ps1 create
+# shaders/ and textures/ from earth.qrc. Both folders work on every platform, so for Linux just copy them over.
+#
+#   Windows:  build.ps1 [-Arch x64|arm64]     (uses the portable tools in toolchain/)
+#   Linux:    cmake --preset linux && cmake --build --preset linux
+#             (linux-arm64 instead of linux builds for arm64 on an x64 machine; see cmake/linux-arm64.cmake)
+#   cpack --preset <name> then makes a zip or tar.gz that runs from any folder.
+#
+# Linux needs CMake 3.25 and a C++17 compiler. An installed SDL 3.4 or later is used if there is one. Otherwise SDL
+# is downloaded and built, which needs its development packages: see docs/README-linux.md in the SDL source.
+# This set was tested on Ubuntu 24.04:
+#   build-essential cmake pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev
+#   libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl1-mesa-dev
+#   libgl1-mesa-dev libgles2-mesa-dev libdrm-dev libgbm-dev libdbus-1-dev libudev-dev libasound2-dev libpulse-dev
+# To run, it needs a Vulkan driver (mesa-vulkan-drivers, or the graphics card's own).
+
+cmake_minimum_required(VERSION 3.25)
+project(PS3Earth VERSION 0.1 LANGUAGES C CXX)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# ---- SDL ----
+
+option(EARTH_SYSTEM_SDL "Use an installed SDL3 when there is one" ON)
+set(SDL_RELEASE 3.4.22)
+if(EARTH_SYSTEM_SDL)
+    find_package(SDL3 3.4 CONFIG QUIET COMPONENTS SDL3-shared)
+endif()
+if(SDL3_FOUND)
+    message(STATUS "Using SDL ${SDL3_VERSION} from ${SDL3_DIR}")
+else()
+    set(archive "${CMAKE_SOURCE_DIR}/toolchain/SDL3-${SDL_RELEASE}.zip")
+    if(NOT EXISTS "${archive}")
+        set(archive "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_RELEASE}/SDL3-${SDL_RELEASE}.zip")
+    endif()
+    message(STATUS "Building SDL from ${archive}")
+    set(SDL_SHARED ON CACHE BOOL "" FORCE)
+    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    include(FetchContent)
+    FetchContent_Declare(SDL3 URL "${archive}"
+        URL_HASH SHA256=a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8)
+    FetchContent_MakeAvailable(SDL3)
+endif()
+
+# ---- the program ----
+
+add_executable(globe src/main.cpp)
+target_compile_features(globe PRIVATE cxx_std_17)
+target_link_libraries(globe PRIVATE SDL3::SDL3-shared)
+# Everything sits in one folder, which can be moved or copied as a whole.
+set_target_properties(globe PROPERTIES
+    CXX_EXTENSIONS OFF
+    WIN32_EXECUTABLE ON
+    RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/bin>"
+    INSTALL_RPATH "$ORIGIN")
+if(MSVC)
+    target_compile_options(globe PRIVATE /W4 /utf-8)
+else()
+    target_compile_options(globe PRIVATE -Wall -Wextra)
+endif()
+if(MINGW)
+    target_link_options(globe PRIVATE -static)   # compiler runtime only; SDL stays a DLL
+endif()
+if(WIN32)
+    add_custom_command(TARGET globe POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_RUNTIME_DLLS:globe> $<TARGET_FILE_DIR:globe>
+        COMMAND_EXPAND_LISTS)
+endif()
+
+# ---- shaders and textures, copied to data/ next to the program ----
+
+set(data "${CMAKE_BINARY_DIR}/bin/data")
+set(data_files)
+
+function(stage_file from to)
+    if(NOT EXISTS "${from}")
+        message(FATAL_ERROR "${from} is missing. Create shaders/ and textures/ with the scripts listed at the top of CMakeLists.txt.")
+    endif()
+    add_custom_command(OUTPUT "${data}/${to}" DEPENDS "${from}"
+        COMMAND ${CMAKE_COMMAND} -E copy "${from}" "${data}/${to}" VERBATIM)
+    set(data_files ${data_files} "${data}/${to}" PARENT_SCOPE)
+endfunction()
+
+# Shaders are recompiled when DXC is available. It has no Linux arm64 release, so otherwise the binaries that
+# compile_shaders.ps1 made are used; they are the same for every processor.
+if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+    file(GLOB dxc_hints "${CMAKE_SOURCE_DIR}/toolchain/dxc-*/bin/arm64")
+else()
+    file(GLOB dxc_hints "${CMAKE_SOURCE_DIR}/toolchain/dxc-*/bin/x64")
+endif()
+find_program(DXC dxc HINTS ${dxc_hints} DOC "DirectX Shader Compiler (optional)")
+if(DXC)
+    message(STATUS "Compiling shaders with ${DXC}")
+else()
+    message(STATUS "DXC not found: using the shader binaries made by compile_shaders.ps1")
+endif()
+
+set(shader_formats spv)            # Vulkan
+if(WIN32)
+    list(APPEND shader_formats dxil)   # Direct3D 12
+endif()
+foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/Sun lib/gaia/Moon lib/atm/atm tone exposure gamma
+        lib/glutils/Gaussian lib/glutils/GlareSourcePre lib/glutils/BloomCone lib/glutils/AccGlare lib/glutils/ToneMerge)
+    set(folder "${CMAKE_SOURCE_DIR}/shaders")
+    if(shader MATCHES "^(tone|exposure|gamma)$")
+        set(folder "${CMAKE_SOURCE_DIR}/src/shaders")
+    endif()
+    foreach(stage vert frag)
+        set(name "${shader}.${stage}")
+        if(stage STREQUAL "vert" AND shader MATCHES "glutils|exposure|gamma" AND NOT shader MATCHES "Gaussian")
+            continue()   # these are used with Gaussian.vert or tone.vert
+        endif()
+        stage_file("${folder}/${name}.layout" "shaders/${name}.layout")
+        foreach(format ${shader_formats})
+            if(NOT DXC)
+                stage_file("${folder}/${name}.${format}" "shaders/${name}.${format}")
+                continue()
+            endif()
+            set(profile ps_6_0)
+            if(stage STREQUAL "vert")
+                set(profile vs_6_0)
+            endif()
+            if(format STREQUAL "spv")
+                set(options -spirv -fspv-target-env=vulkan1.0 -fvk-use-dx-position-w)
+            else()
+                set(options -Wno-ignored-attributes)
+            endif()
+            set(output "${data}/shaders/${name}.${format}")
+            cmake_path(GET output PARENT_PATH output_folder)
+            add_custom_command(OUTPUT "${output}" DEPENDS "${folder}/${name}.hlsl"
+                COMMAND ${CMAKE_COMMAND} -E make_directory "${output_folder}"
+                COMMAND "${DXC}" -nologo -T ${profile} -E main ${options} -Fo "${output}" "${folder}/${name}.hlsl"
+                COMMENT "Compiling ${name}.${format}" VERBATIM)
+            list(APPEND data_files "${output}")
+        endforeach()
+    endforeach()
+endforeach()
+
+foreach(layer ground_cm specular clouds)
+    foreach(face RANGE 5)
+        stage_file("${CMAKE_SOURCE_DIR}/textures/${layer}_${face}.png" "textures/${layer}_${face}.png")
+    endforeach()
+endforeach()
+file(GLOB camera_paths CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/camera/*.path")
+if(NOT camera_paths)
+    message(FATAL_ERROR "camera/ is empty: run prepare_camera.ps1")
+endif()
+foreach(file ${camera_paths})
+    cmake_path(GET file FILENAME name)
+    stage_file("${file}" "camera/${name}")
+endforeach()
+foreach(file stars.png sun_disc.png optical_depth.dump ground_light.dump)
+    stage_file("${CMAKE_SOURCE_DIR}/textures/${file}" "textures/${file}")
+endforeach()
+add_custom_target(data ALL DEPENDS ${data_files})
+add_dependencies(globe data)
+
+# ---- test, install, package ----
+
+include(CTest)
+if(BUILD_TESTING)
+    # Draws one frame off screen; needs a working Vulkan or Direct3D 12 driver.
+    add_test(NAME render COMMAND globe --debug --screenshot "${CMAKE_BINARY_DIR}/render.png")
+    set_tests_properties(render PROPERTIES TIMEOUT 60 ENVIRONMENT "SDL_ASSERT=abort")
+endif()
+
+install(TARGETS globe RUNTIME DESTINATION . COMPONENT globe)
+install(DIRECTORY "${data}" DESTINATION . COMPONENT globe)
+if(WIN32)
+    install(FILES $<TARGET_RUNTIME_DLLS:globe> DESTINATION . COMPONENT globe)
+elseif(TARGET SDL3-shared)   # built here rather than installed on the system
+    install(TARGETS SDL3-shared LIBRARY DESTINATION . NAMELINK_SKIP COMPONENT globe)
+endif()
+
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" system)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+    set(arch arm64)
+else()
+    set(arch x64)
+endif()
+set(CPACK_PACKAGE_FILE_NAME "ps3-earth-${system}-${arch}")
+if(WIN32)
+    set(CPACK_GENERATOR ZIP)
+else()
+    set(CPACK_GENERATOR TGZ)
+endif()
+set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
+set(CPACK_COMPONENTS_ALL globe)
+set(CPACK_COMPONENTS_GROUPING ALL_COMPONENTS_IN_ONE)
+include(CPack)

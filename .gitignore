@@ -1,0 +1,14 @@
+# Downloaded tools
+/toolchain/
+
+# Made by build.ps1
+/build/
+
+# Sony's files, and what the scripts make from them. Keep these out of any public repository.
+# To rebuild them from your own earth.qrc, run extract_qrc.ps1, convert_shaders.ps1, compile_shaders.ps1,
+# prepare_textures.ps1 and prepare_camera.ps1.
+/earth.qrc
+/extracted/
+/shaders/
+/textures/
+/camera/

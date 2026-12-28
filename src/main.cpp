@@ -1,0 +1,1960 @@
+// Test program: draws the globe with the converted PS3 shaders CubeEarthLayer (surface, clouds, specular),
+// atm (atmosphere halo), TiledStars, Sun, Moon and the bloom shaders in glutils, used unmodified, through SDL's GPU API
+// (Vulkan or Direct3D 12).
+//
+// The PS3 computed some shader inputs at runtime, so they are not in earth.qrc and are recreated here:
+//   - in-scattering and extinction lookups (single Rayleigh scattering, using ATM.mnu and the two tables that
+//     are in earth.qrc: optical depth towards the sun, and sunlight on the ground)
+//   - the specular power table (EARTH.mnu)
+//   - the moon's surface, drawn from the places and sizes of its seas, and its orbit
+//   - the exposure tables, filled as pass-throughs so that tone mapping can happen in a pass of its own (HDR.mnu)
+//
+// World space: Earth has radius 1, +z is north, +x is longitude 0, +y is 90 degrees east.
+
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_main.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+// ---- maths ----
+
+constexpr float Pi = 3.14159265f;
+
+struct Vec3 { float x, y, z; };
+Vec3 operator+(Vec3 a, Vec3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
+Vec3 operator-(Vec3 a, Vec3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
+Vec3 operator*(Vec3 a, float s) { return { a.x * s, a.y * s, a.z * s }; }
+Vec3 operator*(Vec3 a, Vec3 b) { return { a.x * b.x, a.y * b.y, a.z * b.z }; }
+float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+float length(Vec3 a) { return std::sqrt(dot(a, a)); }
+Vec3 normalize(Vec3 a) { return a * (1.0f / length(a)); }
+Vec3 cross(Vec3 a, Vec3 b) { return { a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x }; }
+Vec3 exp(Vec3 a) { return { std::exp(a.x), std::exp(a.y), std::exp(a.z) }; }
+Vec3 fromLonLat(float lonDeg, float latDeg)
+{
+    float lon = lonDeg * Pi / 180, lat = latDeg * Pi / 180;
+    return { std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat) };
+}
+
+using Mat4 = std::array<std::array<float, 4>, 4>;   // rows, as the Cg shaders expect
+
+Mat4 multiply(const Mat4& a, const Mat4& b)
+{
+    Mat4 r{};
+    for (int i = 0; i < 4; i++)
+        for (int j = 0; j < 4; j++)
+            for (int k = 0; k < 4; k++) r[i][j] += a[i][k] * b[k][j];
+    return r;
+}
+
+Mat4 lookAt(Vec3 eye, Vec3 center, Vec3 up)
+{
+    Vec3 f = normalize(center - eye), s = normalize(cross(f, up)), u = cross(s, f);
+    return { { { s.x, s.y, s.z, -dot(s, eye) }, { u.x, u.y, u.z, -dot(u, eye) }, { -f.x, -f.y, -f.z, dot(f, eye) }, { 0, 0, 0, 1 } } };
+}
+
+// Depth runs from 0 to 1, as in Vulkan and Direct3D.
+Mat4 perspective(float fovyDeg, float aspect, float zn, float zf)
+{
+    float t = 1 / std::tan(fovyDeg * Pi / 360);
+    return { { { t / aspect, 0, 0, 0 }, { 0, t, 0, 0 }, { 0, 0, zf / (zn - zf), zf * zn / (zn - zf) }, { 0, 0, -1, 0 } } };
+}
+
+// ---- atmosphere lookups ----
+
+namespace atmosphere
+{
+constexpr float Top = 1.019f;                    // SHELL EPSILON
+constexpr float H0 = 14.78f;                     // density = exp(-H0 * height fraction), about an 8 km scale height
+const Vec3 SunColour = { 1.204f, 1.0f, 1.0f };   // SUN R/G/B
+constexpr float SunIntensity = 16.0f;
+
+// Reads a table saved by the PS3 program: big-endian floats, then its dimensions as integers.
+std::vector<float> readDump(const std::string& bytes, size_t values, std::initializer_list<Uint32> dimensions)
+{
+    if (bytes.size() != (values + dimensions.size()) * 4) throw std::runtime_error("atmosphere table has the wrong size");
+    std::vector<Uint32> raw(bytes.size() / 4);
+    std::memcpy(raw.data(), bytes.data(), bytes.size());
+    for (Uint32& x : raw) x = SDL_Swap32BE(x);
+    if (!std::equal(dimensions.begin(), dimensions.end(), raw.begin() + values)) throw std::runtime_error("unexpected atmosphere table layout");
+    std::vector<float> r(values);
+    std::memcpy(r.data(), raw.data(), values * 4);
+    return r;
+}
+
+Vec3 scattering{};   // per Earth radius at sea level; set from Sony's table by SunDepth::load
+Vec3 beta() { return scattering; }
+float density(float r) { return std::exp(-H0 * std::max(0.0f, (r - 1) / (Top - 1))); }
+
+// Distance along the ray to a sphere around the origin; exit selects the exit point. Negative when missed.
+float hit(Vec3 o, Vec3 d, float radius, bool exit)
+{
+    float b = dot(o, d), c = dot(o, o) - radius * radius, q = b * b - c;
+    if (q < 0) return -1;
+    return exit ? -b + std::sqrt(q) : -b - std::sqrt(q);
+}
+
+float opticalDepth(Vec3 a, Vec3 b, int steps)
+{
+    float sum = 0;
+    for (int i = 0; i < steps; i++) sum += density(length(a + (b - a) * ((i + 0.5f) / steps)));
+    return sum * length(b - a) / steps;
+}
+
+// Optical depth from a point in the atmosphere to the sun, from _optical_depth_table.dump.
+struct SunDepth
+{
+    // The dump has a row per height and a column per cosine of the sun's angle from the vertical. The heights and
+    // the lowest cosine are not stored: the heights follow from the last column (sun overhead), and the cosine was
+    // found by fitting. Rows above LastRow are too noisy to use.
+    static constexpr int Columns = 256, Rows = 39, Capacity = 40, LastRow = 34;
+    static constexpr float LowestCosine = -0.13f;
+    static constexpr int Heights = 48, Angles = Columns;
+    std::vector<float> table = std::vector<float>(Heights * Angles);   // resampled to even heights, in units of beta
+
+    void load(const std::string& bytes)
+    {
+        std::vector<float> dump = readDump(bytes, Capacity * Columns * 4, { Columns * Rows, Columns, Rows });
+        auto red = [&](int row, int column) { return dump[(row * Columns + column) * 4]; };
+
+        // Straight up from the ground, the density adds up to this distance.
+        const float whole = (Top - 1) / H0, tail = std::exp(-H0);
+        float r = red(0, Columns - 1) / whole;
+        const float* colour = &dump[(20 * Columns + 128) * 4];
+        scattering = { r, r * colour[1] / colour[0], r * colour[2] / colour[0] };
+
+        float height[LastRow + 1];
+        for (int i = 0; i <= LastRow; i++) height[i] = -std::log(red(i, Columns - 1) / (r * whole) + tail) / H0;
+        for (int h = 0; h < Heights; h++)
+        {
+            float want = float(h) / (Heights - 1);
+            int i = 0;
+            while (i < LastRow - 1 && height[i + 1] < want) i++;
+            float t = std::clamp((want - height[i]) / (height[i + 1] - height[i]), 0.0f, 1.0f);
+            float above = std::exp(-H0 * std::max(0.0f, want - height[LastRow]));
+            for (int a = 0; a < Angles; a++)
+                table[h * Angles + a] = std::exp(std::log(red(i, a)) * (1 - t) + std::log(red(i + 1, a)) * t) / r * above;
+        }
+    }
+    Vec3 transmittance(Vec3 p, Vec3 sun, Vec3 beta) const
+    {
+        float r = length(p), mu = dot(p, sun) / r;
+        float horizon = -std::sqrt(std::max(0.0f, 1 - 1 / (r * r)));
+        // The sun is half a degree wide, so it sets gradually.
+        float visible = std::clamp((mu - horizon) / 0.0093f + 0.5f, 0.0f, 1.0f);
+        if (visible <= 0) return { 0, 0, 0 };
+        float y = std::clamp((r - 1) / (Top - 1), 0.0f, 1.0f) * (Heights - 1), x = std::clamp((mu - LowestCosine) / (1 - LowestCosine), 0.0f, 1.0f) * (Angles - 1);
+        int y0 = std::min(int(y), Heights - 2), x0 = std::min(int(x), Angles - 2);
+        float fy = y - y0, fx = x - x0;
+        auto at = [&](int yy, int xx) { return table[yy * Angles + xx]; };
+        float depth = (at(y0, x0) * (1 - fx) + at(y0, x0 + 1) * fx) * (1 - fy) + (at(y0 + 1, x0) * (1 - fx) + at(y0 + 1, x0 + 1) * fx) * fy;
+        return exp(beta * -depth) * visible;
+    }
+};
+
+// Sunlight on level ground against the cosine of the sun's angle, from _ie_table.dump. It is negative at night.
+struct GroundLight
+{
+    static constexpr int Size = 256;
+    static constexpr float LowestCosine = -0.5f;
+    std::vector<float> dump;
+    // The surface shader works out the light as offset - slope * a, with one value a per point.
+    Vec3 offset{}, slope{};
+
+    void load(const std::string& bytes)
+    {
+        dump = readDump(bytes, Size * 4, { Size });
+        // Green gives a exactly; red and blue are straight lines fitted to the daytime part, with dim light counting more.
+        float result[3][2];
+        for (int c = 0; c < 3; c++)
+        {
+            double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+            for (int i = 0; i < Size; i++)
+            {
+                double x = 1 - dump[i * 4 + 1] / SunIntensity, y = dump[i * 4 + c];
+                if (x >= 1) continue;
+                double w = 1 / std::max(y, 0.5);   // keeps the colour right near sunset
+                n += w; sx += w * x; sy += w * y; sxx += w * x * x; sxy += w * x * y;
+            }
+            double k = (n * sxy - sx * sy) / (n * sxx - sx * sx);
+            result[c][0] = float((sy - k * sx) / n);
+            result[c][1] = float(-k);
+        }
+        offset = { result[0][0], result[1][0], result[2][0] };
+        slope = { result[0][1], result[1][1], result[2][1] };
+    }
+
+    float encode(float cosine) const
+    {
+        float x = std::clamp((cosine - LowestCosine) / (1 - LowestCosine), 0.0f, 1.0f) * (Size - 1);
+        int i = std::min(int(x), Size - 2);
+        auto at = [&](int c) { return dump[i * 4 + c] + (dump[i * 4 + 4 + c] - dump[i * 4 + c]) * (x - i); };
+        // At night red is the most negative, so using it there keeps every colour below zero.
+        return 1 - std::min(at(1), at(1) > 0 ? at(1) : at(0) / SunColour.x) / SunIntensity;
+    }
+};
+
+// Light scattered towards the eye along the segment from a (near) to b (far).
+Vec3 inScatter(const SunDepth& sunDepth, Vec3 a, Vec3 b, Vec3 sun)
+{
+    const int Steps = 16;
+    Vec3 beta = atmosphere::beta(), sum = { 0, 0, 0 }, d = normalize(b - a);
+    float step = length(b - a) / Steps, depth = 0, c = dot(d, sun);
+    for (int i = 0; i < Steps; i++)
+    {
+        Vec3 p = a + (b - a) * ((i + 0.5f) / Steps);
+        float rho = density(length(p)) * step;
+        sum = sum + exp(beta * -(depth + rho / 2)) * sunDepth.transmittance(p, sun, beta) * rho;
+        depth += rho;
+    }
+    return sum * beta * SunColour * (SunIntensity * 3 / (16 * Pi) * (1 + c * c));
+}
+}
+
+// ---- SDL GPU helpers ----
+
+std::string root;
+
+template <typename T> T* check(T* p)
+{
+    if (!p) throw std::runtime_error(SDL_GetError());
+    return p;
+}
+void check(bool ok)
+{
+    if (!ok) throw std::runtime_error(SDL_GetError());
+}
+
+std::string readFile(const std::string& path)
+{
+    size_t size = 0;
+    void* data = SDL_LoadFile(path.c_str(), &size);
+    if (!data) throw std::runtime_error("cannot read " + path);
+    std::string s(static_cast<char*>(data), size);
+    SDL_free(data);
+    return s;
+}
+
+// Loads a PNG as RGBA; the caller frees it.
+SDL_Surface* loadSurface(const std::string& path)
+{
+    SDL_Surface* raw = SDL_LoadPNG(path.c_str());
+    if (!raw) throw std::runtime_error("cannot load " + path + " (run prepare_textures.ps1 first): " + SDL_GetError());
+    SDL_Surface* s = SDL_ConvertSurface(raw, SDL_PIXELFORMAT_RGBA32);
+    SDL_DestroySurface(raw);
+    return check(s);
+}
+
+// 16-bit floats are used because every GPU can filter them, which is not so for 32-bit ones.
+Uint16 toHalf(float f)
+{
+    Uint32 x;
+    std::memcpy(&x, &f, 4);
+    Uint32 sign = (x >> 16) & 0x8000;
+    x &= 0x7fffffff;
+    if (x >= 0x477ff000) return Uint16(sign | 0x7bff);                                  // clamp to the largest value
+    if (x < 0x38800000) return Uint16(sign | Uint32(std::lrint(std::fabs(f) * 16777216.0f)));   // denormal
+    return Uint16(sign | ((x - 0x38000000 + 0x0fff + ((x >> 13) & 1)) >> 13));
+}
+
+float fromHalf(Uint16 h)
+{
+    int exponent = (h >> 10) & 31, fraction = h & 1023;
+    float f = exponent ? std::ldexp(float(fraction + 1024), exponent - 25) : std::ldexp(float(fraction), -24);
+    return h & 0x8000 ? -f : f;
+}
+
+std::vector<Uint16> toHalf(const std::vector<float>& v)
+{
+    std::vector<Uint16> r(v.size());
+    std::transform(v.begin(), v.end(), r.begin(), [](float f) { return toHalf(f); });
+    return r;
+}
+
+// Uniform values laid out as described by the .layout file next to the shader: one vec4 per slot.
+struct UniformBlock
+{
+    std::map<std::string, std::pair<int, int>> members;   // name -> first slot, slot count
+    std::vector<unsigned char> data;
+
+    void set(const char* member, const float* values, int count)
+    {
+        auto m = members.find(member);
+        if (m == members.end()) throw std::runtime_error(std::string("no uniform ") + member);
+        if (count > m->second.second * 4) throw std::runtime_error(std::string("too many values for ") + member);
+        std::memcpy(data.data() + m->second.first * 16, values, count * sizeof(float));
+    }
+    void set(const char* member, std::initializer_list<float> v) { set(member, v.begin(), int(v.size())); }
+    void set(const char* member, Vec3 v) { set(member, { v.x, v.y, v.z }); }
+    void set(const char* member, const Mat4& m) { set(member, m[0].data(), 16); }
+};
+
+struct Shader
+{
+    SDL_GPUShader* handle = nullptr;
+    UniformBlock uniforms;
+    std::map<std::string, int> samplers;
+};
+
+struct Gpu
+{
+    SDL_GPUDevice* device = nullptr;
+    std::vector<SDL_GPUTexture*> textures;
+    std::vector<SDL_GPUSampler*> samplers;
+    std::vector<SDL_GPUBuffer*> buffers;
+    std::vector<SDL_GPUTransferBuffer*> transfers;
+    std::vector<SDL_GPUGraphicsPipeline*> pipelines;
+
+    void init(const std::string& driver, bool debug)
+    {
+        SDL_PropertiesID p = SDL_CreateProperties();
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
+        // These are not needed here, and asking for them would rule out some mobile and Arm GPUs.
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_DEPTH_CLAMPING_BOOLEAN, false);
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_INDIRECT_DRAW_FIRST_INSTANCE_BOOLEAN, false);
+        if (!driver.empty()) SDL_SetStringProperty(p, SDL_PROP_GPU_DEVICE_CREATE_NAME_STRING, driver.c_str());
+        device = SDL_CreateGPUDeviceWithProperties(p);
+        SDL_DestroyProperties(p);
+        check(device);
+    }
+
+    ~Gpu()
+    {
+        if (!device) return;
+        SDL_WaitForGPUIdle(device);
+        for (auto* x : pipelines) SDL_ReleaseGPUGraphicsPipeline(device, x);
+        for (auto* x : transfers) SDL_ReleaseGPUTransferBuffer(device, x);
+        for (auto* x : buffers) SDL_ReleaseGPUBuffer(device, x);
+        for (auto* x : samplers) SDL_ReleaseGPUSampler(device, x);
+        for (auto* x : textures) SDL_ReleaseGPUTexture(device, x);
+        SDL_DestroyGPUDevice(device);
+    }
+
+    // The caller owns the result unless it is added to textures.
+    SDL_GPUTexture* createTexture(int w, int h, SDL_GPUTextureFormat format, SDL_GPUTextureUsageFlags usage, int levels = 1)
+    {
+        SDL_GPUTextureCreateInfo i{};
+        i.type = SDL_GPU_TEXTURETYPE_2D;
+        i.format = format;
+        i.usage = usage;
+        i.width = w; i.height = h;
+        i.layer_count_or_depth = 1;
+        i.num_levels = levels;
+        return check(SDL_CreateGPUTexture(device, &i));
+    }
+
+    SDL_GPUSampler* createSampler(SDL_GPUFilter filter, SDL_GPUSamplerAddressMode wrap, float anisotropy = 0)
+    {
+        SDL_GPUSamplerCreateInfo i{};
+        i.min_filter = i.mag_filter = filter;
+        i.mipmap_mode = anisotropy > 0 ? SDL_GPU_SAMPLERMIPMAPMODE_LINEAR : SDL_GPU_SAMPLERMIPMAPMODE_NEAREST;
+        i.address_mode_u = i.address_mode_v = i.address_mode_w = wrap;
+        i.enable_anisotropy = anisotropy > 0;
+        i.max_anisotropy = anisotropy;
+        i.max_lod = 1000;
+        samplers.push_back(check(SDL_CreateGPUSampler(device, &i)));
+        return samplers.back();
+    }
+
+    SDL_GPUTransferBuffer* createTransfer(SDL_GPUTransferBufferUsage usage, Uint32 size)
+    {
+        SDL_GPUTransferBufferCreateInfo i{};
+        i.usage = usage;
+        i.size = size;
+        return check(SDL_CreateGPUTransferBuffer(device, &i));
+    }
+
+    void fill(SDL_GPUTransferBuffer* transfer, const void* data, Uint32 size)
+    {
+        void* p = check(SDL_MapGPUTransferBuffer(device, transfer, true));
+        std::memcpy(p, data, size);
+        SDL_UnmapGPUTransferBuffer(device, transfer);
+    }
+
+    // Copies whole images; cycling keeps frames that are still being drawn intact.
+    void copyToTexture(SDL_GPUCopyPass* pass, SDL_GPUTransferBuffer* transfer, SDL_GPUTexture* texture, int w, int h)
+    {
+        SDL_GPUTextureTransferInfo from{};
+        from.transfer_buffer = transfer;
+        SDL_GPUTextureRegion to{};
+        to.texture = texture;
+        to.w = w; to.h = h; to.d = 1;
+        SDL_UploadToGPUTexture(pass, &from, &to, true);
+    }
+
+    // A texture that never changes.
+    SDL_GPUTexture* loadTexture(int w, int h, SDL_GPUTextureFormat format, const void* pixels, Uint32 size, bool mipmaps = false)
+    {
+        int levels = 1;
+        if (mipmaps) while ((std::max(w, h) >> levels) > 0) levels++;
+        SDL_GPUTextureUsageFlags usage = SDL_GPU_TEXTUREUSAGE_SAMPLER | (mipmaps ? SDL_GPU_TEXTUREUSAGE_COLOR_TARGET : 0);
+        textures.push_back(createTexture(w, h, format, usage, levels));
+        SDL_GPUTransferBuffer* transfer = createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+        fill(transfer, pixels, size);
+        SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(device));
+        SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
+        copyToTexture(pass, transfer, textures.back(), w, h);
+        SDL_EndGPUCopyPass(pass);
+        if (mipmaps) SDL_GenerateMipmapsForGPUTexture(cmd, textures.back());
+        SDL_ReleaseGPUTransferBuffer(device, transfer);
+        check(SDL_SubmitGPUCommandBuffer(cmd));
+        return textures.back();
+    }
+
+    SDL_GPUTexture* loadImage(const std::string& path, bool mipmaps = true)
+    {
+        SDL_Surface* s = loadSurface(path);
+        SDL_GPUTexture* t = loadTexture(s->w, s->h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, s->pixels, s->w * s->h * 4, mipmaps);
+        SDL_DestroySurface(s);
+        return t;
+    }
+
+    SDL_GPUBuffer* loadBuffer(SDL_GPUBufferUsageFlags usage, const void* data, Uint32 size)
+    {
+        SDL_GPUBufferCreateInfo i{};
+        i.usage = usage;
+        i.size = size;
+        buffers.push_back(check(SDL_CreateGPUBuffer(device, &i)));
+        SDL_GPUTransferBuffer* transfer = createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+        fill(transfer, data, size);
+        SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(device));
+        SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTransferBufferLocation from{ transfer, 0 };
+        SDL_GPUBufferRegion to{ buffers.back(), 0, size };
+        SDL_UploadToGPUBuffer(pass, &from, &to, false);
+        SDL_EndGPUCopyPass(pass);
+        SDL_ReleaseGPUTransferBuffer(device, transfer);
+        check(SDL_SubmitGPUCommandBuffer(cmd));
+        return buffers.back();
+    }
+
+    // Reads name.spv or name.dxil, whichever the driver takes, and name.layout.
+    Shader loadShader(const std::string& name, SDL_GPUShaderStage stage)
+    {
+        Shader s;
+        std::istringstream layout(readFile(root + name + ".layout"));
+        std::string kind;
+        int slots = 0;
+        while (layout >> kind)
+        {
+            std::string member;
+            int slot = 0, count = 0;
+            if (kind == "slots") layout >> slots;
+            else if (kind == "sampler") { layout >> member >> slot; s.samplers[member] = slot; }
+            else if (kind == "uniform") { layout >> member >> slot >> count; s.uniforms.members[member] = { slot, count }; }
+            else layout >> member >> slot;   // vertex input, not needed here
+            if (!layout) throw std::runtime_error("bad layout file for " + name);
+        }
+        s.uniforms.data.resize(slots * 16);
+
+        bool spirv = SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_SPIRV;
+        std::string code = readFile(root + name + (spirv ? ".spv" : ".dxil"));
+        SDL_GPUShaderCreateInfo i{};
+        i.code = reinterpret_cast<const Uint8*>(code.data());
+        i.code_size = code.size();
+        i.entrypoint = "main";
+        i.format = spirv ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_DXIL;
+        i.stage = stage;
+        i.num_samplers = Uint32(s.samplers.size());
+        i.num_uniform_buffers = slots > 0;
+        s.handle = SDL_CreateGPUShader(device, &i);
+        if (!s.handle) throw std::runtime_error(name + ": " + SDL_GetError());
+        return s;
+    }
+};
+
+struct PipelineOptions
+{
+    SDL_GPUTextureFormat colour, depth = SDL_GPU_TEXTUREFORMAT_INVALID;
+    std::vector<Uint32> attributes = {};   // locations of interleaved vec4 vertex attributes
+    bool cull = false, blend = false, depthTest = true, depthWrite = false;
+    bool writeAlpha = true;
+    std::string vertexShader = {};    // if it does not share the fragment shader's name
+};
+
+struct Pipeline
+{
+    SDL_GPUGraphicsPipeline* handle = nullptr;
+    UniformBlock vp, fp;
+    std::map<std::string, int> samplers;
+    std::vector<SDL_GPUTextureSamplerBinding> bindings;
+
+    void init(Gpu& gpu, const std::string& name, const PipelineOptions& o)
+    {
+        Shader vs = gpu.loadShader((o.vertexShader.empty() ? name : o.vertexShader) + ".vert", SDL_GPU_SHADERSTAGE_VERTEX);
+        Shader fs = gpu.loadShader(name + ".frag", SDL_GPU_SHADERSTAGE_FRAGMENT);
+        vp = vs.uniforms; fp = fs.uniforms; samplers = fs.samplers;
+        bindings.resize(samplers.size());
+
+        SDL_GPUVertexBufferDescription buffer{};
+        buffer.pitch = Uint32(o.attributes.size() * 16);
+        std::vector<SDL_GPUVertexAttribute> attributes;
+        for (Uint32 location : o.attributes)
+            attributes.push_back({ location, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT4, Uint32(attributes.size() * 16) });
+
+        SDL_GPUColorTargetDescription target{};
+        target.format = o.colour;
+        target.blend_state.enable_color_write_mask = !o.writeAlpha;
+        target.blend_state.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B;
+        if (o.blend)
+        {
+            SDL_GPUColorTargetBlendState& b = target.blend_state;
+            b.enable_blend = true;
+            b.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            b.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            b.src_alpha_blendfactor = b.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            b.color_blend_op = b.alpha_blend_op = SDL_GPU_BLENDOP_ADD;
+        }
+
+        SDL_GPUGraphicsPipelineCreateInfo i{};
+        i.vertex_shader = vs.handle;
+        i.fragment_shader = fs.handle;
+        i.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+        if (!attributes.empty())
+        {
+            i.vertex_input_state.vertex_buffer_descriptions = &buffer;
+            i.vertex_input_state.num_vertex_buffers = 1;
+            i.vertex_input_state.vertex_attributes = attributes.data();
+            i.vertex_input_state.num_vertex_attributes = Uint32(attributes.size());
+        }
+        i.rasterizer_state.cull_mode = o.cull ? SDL_GPU_CULLMODE_BACK : SDL_GPU_CULLMODE_NONE;
+        i.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+        i.rasterizer_state.enable_depth_clip = true;
+        i.target_info.color_target_descriptions = &target;
+        i.target_info.num_color_targets = 1;
+        if (o.depth != SDL_GPU_TEXTUREFORMAT_INVALID)
+        {
+            i.depth_stencil_state.enable_depth_test = o.depthTest;
+            i.depth_stencil_state.enable_depth_write = o.depthWrite;
+            i.depth_stencil_state.compare_op = SDL_GPU_COMPAREOP_LESS;
+            i.target_info.has_depth_stencil_target = true;
+            i.target_info.depth_stencil_format = o.depth;
+        }
+        handle = SDL_CreateGPUGraphicsPipeline(gpu.device, &i);
+        std::string error = handle ? "" : SDL_GetError();
+        SDL_ReleaseGPUShader(gpu.device, vs.handle);
+        SDL_ReleaseGPUShader(gpu.device, fs.handle);
+        if (!handle) throw std::runtime_error(name + ": " + error);
+        gpu.pipelines.push_back(handle);
+    }
+
+    void set(const char* sampler, SDL_GPUTexture* texture, SDL_GPUSampler* how)
+    {
+        auto s = samplers.find(sampler);
+        if (s == samplers.end()) throw std::runtime_error(std::string("no sampler ") + sampler);
+        bindings[s->second] = { texture, how };
+    }
+
+    // Sends the current uniforms and textures; call after changing them and before drawing.
+    void apply(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass) const
+    {
+        SDL_BindGPUGraphicsPipeline(pass, handle);
+        if (!bindings.empty()) SDL_BindGPUFragmentSamplers(pass, 0, bindings.data(), Uint32(bindings.size()));
+        if (!vp.data.empty()) SDL_PushGPUVertexUniformData(cmd, 0, vp.data.data(), Uint32(vp.data.size()));
+        if (!fp.data.empty()) SDL_PushGPUFragmentUniformData(cmd, 0, fp.data.data(), Uint32(fp.data.size()));
+    }
+};
+
+struct Mesh
+{
+    SDL_GPUBuffer* vertices = nullptr;
+    SDL_GPUBuffer* indices = nullptr;
+    Uint32 count = 0;
+
+    void init(Gpu& gpu, const std::vector<float>& v, const std::vector<Uint32>& i)
+    {
+        vertices = gpu.loadBuffer(SDL_GPU_BUFFERUSAGE_VERTEX, v.data(), Uint32(v.size() * sizeof(float)));
+        indices = gpu.loadBuffer(SDL_GPU_BUFFERUSAGE_INDEX, i.data(), Uint32(i.size() * sizeof(Uint32)));
+        count = Uint32(i.size());
+    }
+
+    void draw(SDL_GPURenderPass* pass) const
+    {
+        SDL_GPUBufferBinding v{ vertices, 0 }, i{ indices, 0 };
+        SDL_BindGPUVertexBuffers(pass, 0, &v, 1);
+        SDL_BindGPUIndexBuffer(pass, &i, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+        SDL_DrawGPUIndexedPrimitives(pass, count, 1, 0, 0, 0);
+    }
+};
+
+// A small floating-point texture that is recalculated every frame.
+struct Lookup
+{
+    SDL_GPUTexture* texture = nullptr;
+    SDL_GPUTransferBuffer* transfer = nullptr;
+
+    void update(Gpu& gpu, SDL_GPUCopyPass* pass, int w, int h, const std::vector<float>& values)
+    {
+        std::vector<Uint16> half = toHalf(values);
+        Uint32 size = Uint32(half.size() * 2);
+        if (!texture)
+        {
+            texture = gpu.createTexture(w, h, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, SDL_GPU_TEXTUREUSAGE_SAMPLER);
+            gpu.textures.push_back(texture);
+            transfer = gpu.createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+            gpu.transfers.push_back(transfer);
+        }
+        gpu.fill(transfer, half.data(), size);
+        gpu.copyToTexture(pass, transfer, texture, w, h);
+    }
+};
+
+// ---- brightness ----
+
+// The settings that Sony's presets change. The values here are those of the main menus.
+struct Look
+{
+    float whiteLevel = 3.40918f, glareLevel = 5.58999f, glareThreshold = 0.552855f, glarePower = 1.45048f;
+    float glareSize = 8;                                   // the glow is made from a picture 2 to this power wide
+    float glareRed = 2.54f, glareGreen = 2.67f, glareBlue = 2.9f;
+    float minExposure = 0.4f, maxExposure = 1.16f;
+    float groundBrightness = 0.0379999f, hazeSky = 2.176f;
+    float landAlbedo = 0.036f, landPower = 20, seaAlbedo = 0.0580002f, seaPower = 10;
+    float starsFactor = 0.000194f, starsPower = 2.1493f, starsWhiteness = 0.217f;
+    float sunriseU = 10.4f, sunriseV = 0.2f, sunriseStart = -4, sunriseEnd = 3.5f;
+    float gamma = 1;
+
+    // The names used by prepare_camera.ps1, which also tells where each comes from
+    static const std::vector<std::pair<const char*, float Look::*>>& names()
+    {
+        static const std::vector<std::pair<const char*, float Look::*>> all = {
+            { "white_level", &Look::whiteLevel }, { "glare_level", &Look::glareLevel }, { "glare_threshold", &Look::glareThreshold },
+            { "glare_power", &Look::glarePower }, { "glare_size", &Look::glareSize }, { "glare_red", &Look::glareRed },
+            { "glare_green", &Look::glareGreen }, { "glare_blue", &Look::glareBlue }, { "min_exposure", &Look::minExposure },
+            { "max_exposure", &Look::maxExposure }, { "ground_brightness", &Look::groundBrightness }, { "haze_sky", &Look::hazeSky },
+            { "land_albedo", &Look::landAlbedo }, { "land_power", &Look::landPower }, { "sea_albedo", &Look::seaAlbedo },
+            { "sea_power", &Look::seaPower }, { "stars_factor", &Look::starsFactor }, { "stars_power", &Look::starsPower },
+            { "stars_whiteness", &Look::starsWhiteness }, { "sunrise_u", &Look::sunriseU }, { "sunrise_v", &Look::sunriseV },
+            { "sunrise_start", &Look::sunriseStart }, { "sunrise_end", &Look::sunriseEnd }, { "gamma", &Look::gamma } };
+        return all;
+    }
+
+    void set(const std::string& name, float value)
+    {
+        for (auto& n : names()) if (name == n.first) { this->*n.second = value; return; }
+        throw std::runtime_error("unknown look setting " + name);
+    }
+
+    bool operator==(const Look& other) const
+    {
+        for (auto& n : names()) if (this->*n.second != other.*n.second) return false;
+        return true;
+    }
+};
+// Automatic exposure with the settings in SimpleAutoExp.mnu. Sony's GlareSourcePre shader writes the brightness of
+// the scene, with tone mapping undone, to alpha; a small copy of that picture is read back and averaged here.
+// How the PS3 program turned the average into an exposure is not known: key / average is the usual way.
+class AutoExposure
+{
+public:
+    float value = 1.16f, average = 0;
+    bool fixed = false;
+
+    void init(Gpu& g) { gpu = &g; }
+
+    // The next measurement takes effect at once instead of slowly.
+    void jump() { settled = false; }
+
+    void setLimits(float low, float high)
+    {
+        min = low; max = high;
+        target = std::min(std::max(target, min), max);
+        if (!fixed) value = std::min(std::max(value, min), max);
+    }
+
+    void resize(int w, int h)
+    {
+        release();
+        width = w; height = h;
+        transfer = gpu->createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 8);
+    }
+
+    void release()
+    {
+        if (!gpu) return;
+        SDL_ReleaseGPUFence(gpu->device, fence);
+        SDL_ReleaseGPUTransferBuffer(gpu->device, transfer);
+        fence = nullptr; transfer = nullptr;
+        recorded = false;
+    }
+
+    void update(float seconds)
+    {
+        if (fence && SDL_QueryGPUFence(gpu->device, fence))
+        {
+            SDL_ReleaseGPUFence(gpu->device, fence);
+            fence = nullptr;
+            const Uint16* pixels = static_cast<const Uint16*>(check(SDL_MapGPUTransferBuffer(gpu->device, transfer, false)));
+            double sum = 0;
+            for (int i = 0; i < width * height; i++) sum += fromHalf(pixels[i * 4 + 3]);
+            SDL_UnmapGPUTransferBuffer(gpu->device, transfer);
+            average = float(sum / (width * height));
+            // Some presets have a maximum below the minimum, so the maximum has the last word.
+            target = std::min(std::max(Key / std::max(average, 1e-4f), min), max);
+            if (!settled && !fixed) value = target;
+            settled = true;
+        }
+        // FILTER SPEED is a share per frame, at 60 frames a second.
+        if (!fixed) value += (target - value) * (1 - std::pow(1 - Speed, seconds * 60));
+    }
+
+    // Asks for a copy of the small picture, unless one is still on its way.
+    void measure(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* small)
+    {
+        if (fence || recorded) return;
+        SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
+        SDL_GPUTextureRegion from{};
+        from.texture = small;
+        from.w = width; from.h = height; from.d = 1;
+        SDL_GPUTextureTransferInfo to{};
+        to.transfer_buffer = transfer;
+        SDL_DownloadFromGPUTexture(pass, &from, &to);
+        SDL_EndGPUCopyPass(pass);
+        recorded = true;
+    }
+
+    void submit(SDL_GPUCommandBuffer* cmd)
+    {
+        if (recorded) fence = check(SDL_SubmitGPUCommandBufferAndAcquireFence(cmd));
+        else check(SDL_SubmitGPUCommandBuffer(cmd));
+        recorded = false;
+    }
+
+private:
+    static constexpr float Key = 1, Speed = 0.01f;
+    float min = 0.4f, max = 1.16f;
+    Gpu* gpu = nullptr;
+    SDL_GPUTransferBuffer* transfer = nullptr;
+    SDL_GPUFence* fence = nullptr;
+    int width = 0, height = 0;
+    float target = 1.16f;
+    bool recorded = false, settled = false;
+};
+
+// ---- bloom ----
+
+// Glow around bright things, made with Sony's own shaders and HDR.mnu. The program that ran them is not in
+// earth.qrc, so the order of the passes and the weight of each size are worked out from the shaders and presets.
+// How strongly something glows is kept in the picture's alpha, in eighths: the sun writes 1, the atmosphere its
+// sunrise term, and the surface what the exposure table gives for its brightness.
+class Bloom
+{
+public:
+    void init(Gpu& g, SDL_GPUTextureFormat targetFormat)
+    {
+        gpu = &g;
+        PipelineOptions o{ Format, SDL_GPU_TEXTUREFORMAT_INVALID, { 0, 8 } };
+        o.vertexShader = Shaders + "Gaussian";
+        bright.init(g, Shaders + "GlareSourcePre", o);
+        shrink.init(g, Shaders + "BloomCone", o);
+        blur.init(g, Shaders + "Gaussian", o);
+        o.blend = true;
+        add.init(g, Shaders + "AccGlare", o);
+        o.blend = false;
+        o.colour = targetFormat;
+        o.writeAlpha = false;
+        merge.init(g, Shaders + "ToneMerge", o);
+        PipelineOptions last{ targetFormat };
+        last.vertexShader = "shaders/tone";
+        curve.init(g, "shaders/gamma", last);
+        o.colour = Format;
+        mergeFirst.init(g, Shaders + "ToneMerge", o);
+        smooth = g.createSampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
+        // Position, then texture coordinates with v = 0 at the top
+        quad.init(g, { -1, -1, 0, 1,  0, 1, 0, 0,   1, -1, 0, 1,  1, 1, 0, 0,   -1, 1, 0, 1,  0, 0, 0, 0,   1, 1, 0, 1,  1, 0, 0, 0 },
+                  { 0, 1, 2, 2, 1, 3 });
+        const Mat4 identity{ { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } } };
+        for (Pipeline* p : { &bright, &shrink, &blur, &add, &merge, &mergeFirst }) p->vp.set("_ModelviewProjection", identity);
+        setLook({});
+    }
+
+    // Call resize afterwards.
+    void setLook(const Look& l)
+    {
+        size = 1 << int(l.glareSize);
+        level = l.glareLevel;
+        gamma = l.gamma;
+        bright.fp.set("_WhiteSqrRcp", { 1 / (l.whiteLevel * l.whiteLevel) });
+        const float radius[3] = { l.glareRed, l.glareGreen, l.glareBlue };        float weights[Taps][4] = {};
+        for (int c = 0; c < 3; c++)
+        {
+            float sum = 0;
+            for (int i = 0; i < Taps; i++)
+            {
+                weights[i][c] = std::exp(-0.5f * i * i / (radius[c] * radius[c]));
+                sum += weights[i][c] * (i ? 2 : 1);
+            }
+            for (auto& w : weights) w[c] /= sum;
+        }
+        for (int i = 0; i < Taps; i++) blur.fp.set(("_Weights" + std::to_string(i)).c_str(), weights[i], 4);
+
+        // As a falling power of the size, every preset gives a sensible glow; other readings of the
+        // name turn some of them completely white.
+        float sum = 0;
+        for (int i = 0; i < Levels; i++) sum += share[i] = std::pow(i + 1.0f, -l.glarePower);
+        for (float& x : share) x /= sum;
+    }
+
+    void resize(int w, int h, AutoExposure& exposure)
+    {
+        release();
+        auto make = [&](int x, int y)
+        {
+            x = std::max(1, x); y = std::max(1, y);
+            return Image{ gpu->createTexture(x, y, Format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER), x, y };
+        };
+        // From the full picture down to at most twice the glow's size, in halves so that small bright spots are never missed
+        steps.push_back(make(w, h));
+        while (steps.back().w > size * 2) steps.push_back(make(steps.back().w / 2, steps.back().h / 2));
+        for (int i = 0; i < Levels; i++)
+        {
+            int x = size >> i, y = int(std::lround(double(size) * h / w / (1 << i)));
+            source[i] = make(x, y);
+            half[i] = make(x, y);
+            blurred[i] = make(x, y);
+        }
+        total = make(source[0].w, source[0].h);
+        meterLevel = 0;
+        while (source[meterLevel].w > 32) meterLevel++;
+        exposure.resize(source[meterLevel].w, source[meterLevel].h);
+    }
+
+    void release()
+    {
+        if (!gpu) return;
+        auto drop = [&](Image& i) { SDL_ReleaseGPUTexture(gpu->device, i.texture); i = {}; };
+        for (Image& i : steps) drop(i);
+        steps.clear();
+        for (int i = 0; i < Levels; i++) { drop(source[i]); drop(half[i]); drop(blurred[i]); }
+        drop(total);
+    }
+
+    // Adds the glow to a tone-mapped picture and writes the result to target.
+    void draw(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* picture, SDL_GPUTexture* target, bool enabled, AutoExposure& exposure)
+    {
+        bright.fp.set("_Exposure", { exposure.value });
+        bright.set("_TexSamp", picture, smooth);
+        run(cmd, bright, steps[0].texture);
+        for (size_t i = 1; i < steps.size(); i++) shrinkTo(cmd, steps[i - 1], steps[i]);
+        for (int i = 0; i < Levels; i++) shrinkTo(cmd, i ? source[i - 1] : steps.back(), source[i]);
+        exposure.measure(cmd, source[meterLevel].texture);
+
+        for (int i = 0; enabled && i < Levels; i++)
+        {
+            blur.vp.set("_Offset", { 1.0f / source[i].w, 0 });
+            blur.set("_TexSamp", source[i].texture, smooth);
+            run(cmd, blur, half[i].texture);
+            blur.vp.set("_Offset", { 0, 1.0f / source[i].h });
+            blur.set("_TexSamp", half[i].texture, smooth);
+            run(cmd, blur, blurred[i].texture);
+        }
+        SDL_GPURenderPass* pass = begin(cmd, total.texture, SDL_GPU_LOADOP_CLEAR);
+        for (int i = 0; enabled && i < Levels; i++)
+        {
+            add.fp.set("_Weight", { share[i] });
+            add.set("_TexSamp", blurred[i].texture, smooth);
+            add.apply(cmd, pass);
+            quad.draw(pass);
+        }
+        SDL_EndGPURenderPass(pass);
+
+        Pipeline& m = gamma == 1 ? merge : mergeFirst;
+        m.fp.set("_GlareWeight", { level });
+        m.set("_Screen", picture, smooth);
+        m.set("_Glare", total.texture, smooth);
+        if (gamma == 1) { run(cmd, merge, target, SDL_GPU_LOADOP_CLEAR); return; }
+        run(cmd, mergeFirst, steps[0].texture, SDL_GPU_LOADOP_CLEAR);   // no longer needed for the glow
+        curve.fp.set("params", { 1 / gamma });
+        curve.set("picture", steps[0].texture, smooth);
+        pass = begin(cmd, target, SDL_GPU_LOADOP_CLEAR);
+        curve.apply(cmd, pass);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
+
+private:
+    struct Image { SDL_GPUTexture* texture = nullptr; int w = 0, h = 0; };
+    static constexpr SDL_GPUTextureFormat Format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    static constexpr int Levels = 8, Taps = 8;                           // TEX MAX MIP
+    int size = 256;
+    int meterLevel = 0;                                                  // the one 32 pixels wide
+    float level = 1, gamma = 1;
+    const std::string Shaders = "shaders/lib/glutils/";
+    Gpu* gpu = nullptr;
+    Pipeline bright, shrink, blur, add, merge, mergeFirst, curve;
+    SDL_GPUSampler* smooth = nullptr;
+    Mesh quad;
+    float share[Levels] = {};   // of each size in the glow
+    std::vector<Image> steps;
+    Image source[Levels], half[Levels], blurred[Levels], total;
+
+    SDL_GPURenderPass* begin(SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* target, SDL_GPULoadOp load)
+    {
+        SDL_GPUColorTargetInfo t{};
+        t.texture = target;
+        t.clear_color = { 0, 0, 0, 1 };
+        t.load_op = load;
+        t.store_op = SDL_GPU_STOREOP_STORE;
+        return SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+    }
+
+    void run(SDL_GPUCommandBuffer* cmd, const Pipeline& p, SDL_GPUTexture* target, SDL_GPULoadOp load = SDL_GPU_LOADOP_DONT_CARE)
+    {
+        SDL_GPURenderPass* pass = begin(cmd, target, load);
+        p.apply(cmd, pass);
+        quad.draw(pass);
+        SDL_EndGPURenderPass(pass);
+    }
+
+    void shrinkTo(SDL_GPUCommandBuffer* cmd, const Image& from, const Image& to)
+    {
+        shrink.fp.set("_Step", { 0.25f / to.w, 0.25f / to.h });
+        shrink.set("_Tex", from.texture, smooth);
+        run(cmd, shrink, to.texture);
+    }
+};
+
+// ---- the scene ----
+
+// sun is a direction, moon a position, fovy the height of the picture in degrees (FOVY SPACE in EARTH.mnu)
+struct View { Vec3 eye, center, up, sun, moon = {}; float fovy = 42.5f; };
+
+// Where the moon is when it is this many degrees east of the sun. It stays near the plane of Earth's orbit, which
+// is tilted by 23.4 degrees. The 5 degree tilt of its own orbit is placed so that there is never an eclipse.
+Vec3 moonPosition(Vec3 sun, float degrees)
+{
+    const float Distance = 60.27f, Tilt = 23.44f * Pi / 180;
+    Vec3 east = cross({ 0, 0, 1 }, sun);
+    if (length(east) < 1e-4f) east = { 0, 1, 0 };
+    east = normalize(east);
+    Vec3 north = cross(sun, east);
+    float c = std::min(1.0f, std::cos(Tilt) / std::max(1e-4f, north.z));
+    Vec3 pole = north * c + east * std::sqrt(1 - c * c);
+    float a = degrees * Pi / 180, latitude = -5.1f * Pi / 180 * std::cos(a);
+    Vec3 inPlane = sun * std::cos(a) + cross(pole, sun) * std::sin(a);
+    return (inPlane * std::cos(latitude) + pole * std::sin(latitude)) * Distance;
+}
+
+// Image axes of each cube face as seen from outside. South is up on faces 0-3.
+struct Face { Vec3 center, right, down; };
+
+Face cubeFace(int i)
+{
+    if (i < 4)
+    {
+        float lon = -135.0f + 90 * i;
+        return { fromLonLat(lon, 0), fromLonLat(lon - 90, 0), { 0, 0, 1 } };
+    }
+    if (i == 4) return { { 0, 0, -1 }, fromLonLat(-45, 0), fromLonLat(45, 0) };
+    return { { 0, 0, 1 }, fromLonLat(-45, 0), fromLonLat(-135, 0) };
+}
+
+class Scene
+{
+public:
+    Uint64 atmosphereTime = 0;   // nanoseconds spent on the scattering tables
+    float starBrightness = 1;    // Sony's presets range from 0 to 10
+    float moonSize = 1;          // 1 is its true size
+    bool glow = true;
+    AutoExposure exposure;
+
+    explicit Scene(Gpu& g) : gpu(g) {}
+
+    // Returns whether anything changed. Call it after init.
+    bool setLook(const Look& l)
+    {
+        if (l == look) return false;
+        look = l;
+        specularOld = tableOld = true;
+        exposure.setLimits(look.minExposure, look.maxExposure);
+        bloom.setLook(look);
+        if (width) bloom.resize(width, height, exposure);
+        return true;
+    }
+
+    // Finds the right exposure for a new picture by drawing it a few times where nobody sees it.
+    void settle(const View& v, int w, int h)
+    {
+        check(SDL_WaitForGPUIdle(gpu.device));   // so that no older measurement is still on its way
+        SDL_GPUTexture* hidden = gpu.createTexture(w, h, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET);
+        for (int i = 0; i < 3; i++)
+        {
+            SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(gpu.device));
+            exposure.jump();
+            draw(cmd, v, w, h, hidden, 0);
+            exposure.submit(cmd);
+            check(SDL_WaitForGPUIdle(gpu.device));
+        }
+        exposure.jump();
+        SDL_ReleaseGPUTexture(gpu.device, hidden);
+    }
+
+    void init(SDL_GPUTextureFormat targetFormat)
+    {
+        format = targetFormat;
+        for (SDL_GPUTextureFormat f : { SDL_GPU_TEXTUREFORMAT_D32_FLOAT, SDL_GPU_TEXTUREFORMAT_D24_UNORM, SDL_GPU_TEXTUREFORMAT_D16_UNORM })
+            if (SDL_GPUTextureSupportsFormat(gpu.device, f, SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) { depthFormat = f; break; }
+
+        PipelineOptions o{ HdrFormat, depthFormat, { 0 } };
+        o.cull = o.depthWrite = true;
+        earth.init(gpu, "shaders/lib/gaia/CubeEarthLayer", o);
+        o = { HdrFormat, depthFormat, { 0, 8 } };
+        o.blend = true;
+        halo.init(gpu, "shaders/lib/atm/atm", o);
+        o = { HdrFormat, depthFormat, { 0 } };
+        o.blend = true;
+        sunDisc.init(gpu, "shaders/lib/gaia/Sun", o);
+        o.blend = false;
+        o.cull = true;
+        moon.init(gpu, "shaders/lib/gaia/Moon", o);
+        o.cull = false;
+        o.depthTest = false;
+        stars.init(gpu, "shaders/lib/gaia/TiledStars", o);
+        tone.init(gpu, "shaders/tone", { HdrFormat });
+        bloom.init(gpu, targetFormat);
+        PipelineOptions table{ HdrFormat };
+        table.vertexShader = "shaders/tone";
+        exposureTable.init(gpu, "shaders/exposure", table);
+        exposure.init(gpu);
+
+        smooth = gpu.createSampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
+        repeat = gpu.createSampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERADDRESSMODE_REPEAT);
+        nearest = gpu.createSampler(SDL_GPU_FILTER_NEAREST, SDL_GPU_SAMPLERADDRESSMODE_REPEAT);
+        surface = gpu.createSampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE, 8);
+
+        for (int i = 0; i < 6; i++)
+        {
+            std::string n = std::to_string(i) + ".png";
+            ground[i] = gpu.loadImage(root + "textures/ground_cm_" + n);
+            specular[i] = gpu.loadImage(root + "textures/specular_" + n);
+            clouds[i] = gpu.loadImage(root + "textures/clouds_" + n);
+        }
+        sunDepth.load(readFile(root + "textures/optical_depth.dump"));
+        groundLight.load(readFile(root + "textures/ground_light.dump"));
+        makeGrid();
+        makeHalo();
+        makeExposureTables();
+        makeStars();
+        makeSun();
+        makeMoon();
+        noise = floatTexture(4, 4, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, std::vector<float>(4 * 4 * 4, 0.0f));
+    }
+
+    ~Scene()
+    {
+        SDL_ReleaseGPUTexture(gpu.device, hdrColour);
+        SDL_ReleaseGPUTexture(gpu.device, hdrDepth);
+        SDL_ReleaseGPUTexture(gpu.device, toned);
+        bloom.release();
+        exposure.release();
+    }
+    Scene(const Scene&) = delete;
+    Scene& operator=(const Scene&) = delete;
+
+    // Submit the command buffer with exposure.submit afterwards.
+    void draw(SDL_GPUCommandBuffer* cmd, const View& v, int w, int h, SDL_GPUTexture* target, float seconds)
+    {
+        resize(w, h);
+        exposure.update(seconds);
+        updateExposureTable(cmd);
+        Uint64 start = SDL_GetTicksNS();
+        copyPass = SDL_BeginGPUCopyPass(cmd);
+        updateAtmosphere(v);
+        if (specularOld) updateSpecularTable();
+        SDL_EndGPUCopyPass(copyPass);
+        atmosphereTime += SDL_GetTicksNS() - start;
+
+        SDL_GPUColorTargetInfo colour{};
+        colour.texture = hdrColour;
+        colour.clear_color = { 0, 0, 0, 0 };       // alpha is glow
+        colour.load_op = SDL_GPU_LOADOP_CLEAR;
+        colour.store_op = SDL_GPU_STOREOP_STORE;
+        colour.cycle = true;
+        SDL_GPUDepthStencilTargetInfo depth{};
+        depth.texture = hdrDepth;
+        depth.clear_depth = 1;
+        depth.load_op = SDL_GPU_LOADOP_CLEAR;
+        depth.store_op = SDL_GPU_STOREOP_STORE;       // for the moon
+        depth.stencil_load_op = SDL_GPU_LOADOP_DONT_CARE;
+        depth.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        depth.cycle = true;
+        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &colour, 1, &depth);
+        float altitude = length(v.eye) - 1;
+        Mat4 mvp = multiply(perspective(v.fovy, float(w) / h, std::max(0.0005f, altitude * 0.2f), length(v.eye) + 2), lookAt(v.eye, v.center, v.up));
+        // The same view for things that are infinitely far away
+        Mat4 sky = multiply(perspective(v.fovy, float(w) / h, 0.1f, 10), lookAt({ 0, 0, 0 }, v.center - v.eye, v.up));
+        drawStars(cmd, pass, v, sky);
+        drawEarth(cmd, pass, v, mvp);
+        drawHalo(cmd, pass, v, mvp);
+        drawSun(cmd, pass, v, sky);
+        SDL_EndGPURenderPass(pass);
+
+        toneMap(cmd);
+        if (placeMoon(v, sky))
+        {
+            // Sony's moon shader reads the tone-mapped picture behind it, so it needs a pass of its own.
+            colour.load_op = SDL_GPU_LOADOP_LOAD;
+            depth.load_op = SDL_GPU_LOADOP_LOAD;
+            depth.store_op = SDL_GPU_STOREOP_DONT_CARE;
+            colour.cycle = depth.cycle = false;
+            pass = SDL_BeginGPURenderPass(cmd, &colour, 1, &depth);
+            moon.apply(cmd, pass);
+            ball.draw(pass);
+            SDL_EndGPURenderPass(pass);
+            toneMap(cmd);
+        }
+        bloom.draw(cmd, toned, target, glow, exposure);           // after tone mapping, as TONEBEFORE in HDR.mnu says
+    }
+
+private:
+    static constexpr SDL_GPUTextureFormat HdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
+    Gpu& gpu;
+    SDL_GPUTextureFormat depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
+    Pipeline earth, halo, stars, sunDisc, moon, tone, exposureTable;
+    Bloom bloom;
+    Look look;
+    SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;   // of the finished picture
+    float tableExposure = 0;                      // that the exposure table was made for
+    bool specularOld = true, tableOld = true;     // the look has changed since these were made
+    SDL_GPUSampler *smooth = nullptr, *repeat = nullptr, *nearest = nullptr, *surface = nullptr;
+    SDL_GPUTexture *hdrColour = nullptr, *hdrDepth = nullptr, *toned = nullptr;
+    SDL_GPUTexture *expose0 = nullptr, *expose1 = nullptr, *noise = nullptr;
+    SDL_GPUTexture *starTile = nullptr, *disc = nullptr, *moonMap = nullptr, *black = nullptr;
+    SDL_GPUTexture *ground[6], *specular[6], *clouds[6];
+    Lookup earthIv, earthIe, spaceIv, specPow;
+    SDL_GPUCopyPass* copyPass = nullptr;   // open while the lookups are updated
+    Mesh grid, ring, starFace, square, ball;
+    atmosphere::SunDepth sunDepth;
+    atmosphere::GroundLight groundLight;
+    Vec3 axisX{}, axisY{}, axisZ{};
+    float thetaMax = 0;
+    int width = 0, height = 0;
+
+    SDL_GPUTexture* floatTexture(int w, int h, SDL_GPUTextureFormat format, const std::vector<float>& values, bool mipmaps = false)
+    {
+        std::vector<Uint16> half = toHalf(values);
+        return gpu.loadTexture(w, h, format, half.data(), Uint32(half.size() * 2), mipmaps);
+    }
+
+    void makeGrid()
+    {
+        const int N = 128;
+        std::vector<float> v;
+        std::vector<unsigned> idx;
+        for (int y = 0; y <= N; y++)
+            for (int x = 0; x <= N; x++)
+            {
+                float fx = float(x) / N, fy = float(y) / N;
+                v.insert(v.end(), { fx, fy, fx, fy });   // zw is the coarser position for level-of-detail blending
+            }
+        for (unsigned y = 0; y < N; y++)
+            for (unsigned x = 0; x < N; x++)
+            {
+                unsigned a = y * (N + 1) + x, b = a + 1, c = a + N + 1, d = c + 1;
+                idx.insert(idx.end(), { a, c, b, b, c, d });
+            }
+        grid.init(gpu, v, idx);
+    }
+
+    void makeHalo()
+    {
+        // The vertex shader places each ring where a sphere of radius pos.w is tangent to the view.
+        const int Shells = 24, Segments = 256;
+        std::vector<float> v;
+        std::vector<unsigned> idx;
+        for (int s = 0; s <= Shells; s++)
+            for (int a = 0; a <= Segments; a++)
+            {
+                float t = float(s) / Shells, phi = 2 * Pi * a / Segments - Pi;
+                // The first ring sits just inside the globe so that no gap shows along its edge.
+                v.insert(v.end(), { 0, 0, 0, s == 0 ? 0.9995f : 1 + (atmosphere::Top - 1) * t });
+                v.insert(v.end(), { std::fabs(phi) / Pi, t, std::cos(phi), std::sin(phi) });
+            }
+        for (unsigned s = 0; s < Shells; s++)
+            for (unsigned a = 0; a < Segments; a++)
+            {
+                unsigned p = s * (Segments + 1) + a, q = p + Segments + 1;
+                idx.insert(idx.end(), { p, q, p + 1, p + 1, q, q + 1 });
+            }
+        ring.init(gpu, v, idx);
+    }
+
+    void makeStars()
+    {
+        // One cube face in four quarters. The shader mirrors the star tile for each, using the quarter number in w.
+        std::vector<float> v;
+        std::vector<Uint32> idx;
+        const float corners[4][2] = { { 0, 0 }, { -1, 0 }, { -1, -1 }, { 0, -1 } };
+        for (int q = 0; q < 4; q++)
+        {
+            Uint32 first = Uint32(v.size() / 4);
+            for (int i = 0; i < 4; i++) v.insert(v.end(), { corners[q][0] + (i & 1), corners[q][1] + (i >> 1), 0, float(q) });
+            idx.insert(idx.end(), { first, first + 1, first + 2, first + 2, first + 1, first + 3 });
+        }
+        starFace.init(gpu, v, idx);
+        starTile = gpu.loadImage(root + "textures/stars.png", false);
+    }
+
+    static constexpr float SunRadius = 0.00465f;   // half the sun's width in radians
+
+    void makeSun()
+    {
+        square.init(gpu, { -1, -1, 0, 1, 1, -1, 0, 1, -1, 1, 0, 1, 1, 1, 0, 1 }, { 0, 1, 2, 2, 1, 3 });
+        black = floatTexture(1, 1, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, { 0, 0, 0, 1 });
+
+        // Sony's disc, times BRIGHTNESS in SUN.mnu, which is just enough to reach the tone mapper's white level
+        SDL_Surface* image = loadSurface(root + "textures/sun_disc.png");
+        std::vector<float> t(image->w * image->h * 4, 1.0f);
+        const Uint8* pixels = static_cast<const Uint8*>(image->pixels);
+        for (int y = 0; y < image->h; y++)
+            for (int x = 0; x < image->w; x++)
+                for (int c = 0; c < 3; c++) t[(y * image->w + x) * 4 + c] = pixels[y * image->pitch + x * 4 + c] / 255.0f * 3.4f;
+        disc = floatTexture(image->w, image->h, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, t, true);
+        SDL_DestroySurface(image);
+    }
+
+    // Sony's moon texture is not in earth.qrc. The moon is only some pixels wide, so its seas are drawn as soft discs.
+    static float moonBrightness(Vec3 p, float blur)
+    {
+        struct Spot { float lat, lon, radius; };   // degrees
+        static const Spot seas[] = {
+            { 33, -16, 18.5f }, { 28, 17.5f, 11 }, { 8.5f, 31, 14 }, { 17, 59, 8.5f }, { -8, 51, 13 }, { -15, 35, 5.5f },   // Imbrium to Nectaris
+            { -21, -17, 11 }, { -24, -39, 6.5f }, { -10, -23, 6 }, { 7.5f, -31, 8 }, { 13, 3.5f, 4 },                      // Nubium to Vaporum
+            { 18, -57, 17 }, { 36, -56, 11 }, { -4, -50, 12 }, { 5, -42, 10 },                                           // Oceanus Procellarum
+            { 57, -35, 5 }, { 58, -15, 5 }, { 57, 5, 5 }, { 55, 25, 5 },                                                 // Frigoris
+            { -19, -93, 5 }, { 27, 148, 4.5f }, { -34, 163, 5 } };                                                       // far side
+        auto inside = [&](const Spot& s)
+        {
+            float angle = std::acos(std::clamp(dot(p, fromLonLat(s.lon, s.lat)), -1.0f, 1.0f)) * 180 / Pi;
+            float t = std::clamp((s.radius - angle) / blur + 0.5f, 0.0f, 1.0f);
+            return t * t * (3 - 2 * t);
+        };
+        float sea = 0;
+        for (const Spot& s : seas) sea = std::max(sea, inside(s));
+        return 0.75f - 0.35f * sea + 0.2f * inside({ -43, -11, 3 });   // Tycho is brighter
+    }
+
+    void makeMoon()
+    {
+        const int N = 64, Levels = 7;
+        SDL_GPUTextureCreateInfo info{};
+        info.type = SDL_GPU_TEXTURETYPE_CUBE;
+        info.format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        info.usage = SDL_GPU_TEXTUREUSAGE_SAMPLER;
+        info.width = info.height = N;
+        info.layer_count_or_depth = 6;
+        info.num_levels = Levels;
+        moonMap = check(SDL_CreateGPUTexture(gpu.device, &info));
+        gpu.textures.push_back(moonMap);
+
+        std::vector<Uint8> pixels;
+        std::vector<SDL_GPUTextureRegion> regions;
+        std::vector<Uint32> offsets;
+        for (int level = 0; level < Levels; level++)
+            for (int face = 0; face < 6; face++)
+            {
+                int n = N >> level;
+                SDL_GPUTextureRegion r{};
+                r.texture = moonMap;
+                r.mip_level = level; r.layer = face;
+                r.w = r.h = n; r.d = 1;
+                regions.push_back(r);
+                offsets.push_back(Uint32(pixels.size()));
+                for (int y = 0; y < n; y++)
+                    for (int x = 0; x < n; x++)
+                    {
+                        float s = (x + 0.5f) / n * 2 - 1, t = (y + 0.5f) / n * 2 - 1;
+                        const Vec3 d[6] = { { 1, -t, -s }, { -1, -t, s }, { s, 1, t }, { s, -1, -t }, { s, -t, 1 }, { -s, -t, -1 } };
+                        float b = moonBrightness(normalize(d[face]), std::max(4.0f, 90.0f / n)) * 255;
+                        pixels.insert(pixels.end(), { Uint8(b), Uint8(b * 0.97f), Uint8(b * 0.92f), 255 });
+                    }
+            }
+        SDL_GPUTransferBuffer* transfer = gpu.createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, Uint32(pixels.size()));
+        gpu.fill(transfer, pixels.data(), Uint32(pixels.size()));
+        SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(gpu.device));
+        SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
+        for (size_t i = 0; i < regions.size(); i++)
+        {
+            SDL_GPUTextureTransferInfo from{};
+            from.transfer_buffer = transfer;
+            from.offset = offsets[i];
+            SDL_UploadToGPUTexture(pass, &from, &regions[i], false);
+        }
+        SDL_EndGPUCopyPass(pass);
+        SDL_ReleaseGPUTransferBuffer(gpu.device, transfer);
+        check(SDL_SubmitGPUCommandBuffer(cmd));
+
+        const Uint32 Across = 48, Down = 24;
+        std::vector<float> v;
+        std::vector<Uint32> idx;
+        for (Uint32 y = 0; y <= Down; y++)
+            for (Uint32 x = 0; x <= Across; x++)
+            {
+                Vec3 p = fromLonLat(360.0f * x / Across, 90 - 180.0f * y / Down);
+                v.insert(v.end(), { p.x, p.y, p.z, 1 });
+            }
+        for (Uint32 y = 0; y < Down; y++)
+            for (Uint32 x = 0; x < Across; x++)
+            {
+                Uint32 a = y * (Across + 1) + x, b = a + 1, c = a + Across + 1, d = c + 1;
+                idx.insert(idx.end(), { a, c, b, b, c, d });
+            }
+        ball.init(gpu, v, idx);
+    }
+
+    void updateSpecularTable()
+    {
+        // x = cosine between reflection and sun, y = specular map (1 = sea)
+        const int W = 512, H = 64;
+        std::vector<float> t(W * H * 4);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                float sea = float(y) / (H - 1), c = float(x) / (W - 1);
+                float albedo = look.landAlbedo + (look.seaAlbedo - look.landAlbedo) * sea, power = look.landPower + (look.seaPower - look.landPower) * sea;
+                t[(y * W + x) * 4] = albedo * std::pow(c, power);
+            }
+        specPow.update(gpu, copyPass, W, H, t);
+        specularOld = false;
+    }
+
+    static constexpr int ExposureSize = 1024;
+
+    void makeExposureTables()
+    {
+        // The shaders look up colour * 8 in texels. These tables return the colour unchanged. The last row and
+        // column stand for texel -1 so that, with repeat wrapping, values below half a texel stay exact.
+        // Every entry is an odd number of sixteenths below 128, which a 16-bit float holds exactly.
+        const int N = ExposureSize;
+        std::vector<float> a(N * N * 4);
+        auto value = [](int i) { return ((i == N - 1 ? -1 : i) + 0.5f) / 8; };
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++)
+            {
+                a[(y * N + x) * 4] = value(x);       // red
+                a[(y * N + x) * 4 + 1] = value(y);   // green
+            }
+        expose0 = floatTexture(N, N, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, a);
+        // Blue, and the glow, which depends on the exposure
+        expose1 = gpu.createTexture(N, N, HdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        gpu.textures.push_back(expose1);
+    }
+
+    void updateExposureTable(SDL_GPUCommandBuffer* cmd)
+    {
+        if (!tableOld && std::fabs(exposure.value - tableExposure) < 0.001f) return;
+        tableOld = false;
+        tableExposure = exposure.value;
+        SDL_GPUColorTargetInfo t{};
+        t.texture = expose1;
+        t.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        t.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        exposureTable.fp.set("params", { tableExposure, look.whiteLevel, look.glareThreshold, float(ExposureSize) });
+        exposureTable.apply(cmd, pass);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
+
+    void resize(int w, int h)
+    {
+        if (w == width && h == height) return;
+        width = w; height = h;
+        SDL_ReleaseGPUTexture(gpu.device, hdrColour);
+        SDL_ReleaseGPUTexture(gpu.device, hdrDepth);
+        SDL_ReleaseGPUTexture(gpu.device, toned);
+        hdrColour = hdrDepth = toned = nullptr;
+        hdrColour = gpu.createTexture(w, h, HdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        hdrDepth = gpu.createTexture(w, h, depthFormat, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET);
+        toned = gpu.createTexture(w, h, HdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        bloom.resize(w, h, exposure);
+    }
+
+    // The lookups use a frame whose z axis points at the eye, with the sun in the xz plane. x is then the
+    // azimuth from the sun and y the angle from the point below the eye.
+    void updateAtmosphere(const View& v)
+    {
+        using namespace atmosphere;
+        axisZ = normalize(v.eye);
+        Vec3 s = v.sun - axisZ * dot(v.sun, axisZ);
+        if (length(s) < 1e-4f) s = std::fabs(axisZ.z) < 0.9f ? cross(axisZ, { 0, 0, 1 }) : cross(axisZ, { 1, 0, 0 });
+        axisX = normalize(s);
+        axisY = cross(axisZ, axisX);
+        float d = length(v.eye);
+        thetaMax = std::acos(1 / d);
+        Vec3 beta = atmosphere::beta();
+        auto position = [&](float theta, float phi)
+        {
+            return axisZ * std::cos(theta) + (axisX * std::cos(phi) + axisY * std::sin(phi)) * std::sin(theta);
+        };
+        auto entry = [&](Vec3 dir) { return v.eye + dir * std::max(0.0f, hit(v.eye, dir, Top, false)); };
+
+        const int W = 64, H = 32;
+        std::vector<float> iv(W * H * 4), space(W * H * 4), ie(256 * 4);
+        for (int y = 0; y < H; y++)
+            for (int x = 0; x < W; x++)
+            {
+                float phi = Pi * (x + 0.5f) / W, t = (y + 0.5f) / H;
+
+                Vec3 p = position(thetaMax * t, phi), dir = normalize(p - v.eye);
+                Vec3 light = inScatter(sunDepth, entry(dir), p, v.sun);
+                float* o = &iv[(y * W + x) * 4];
+                o[0] = light.x; o[1] = light.y; o[2] = light.z; o[3] = groundLight.encode(dot(p, v.sun));
+
+                // Halo: the ray that just touches a sphere of radius r
+                float r = 1 + (Top - 1) * t;
+                Vec3 q = position(std::acos(std::min(1.0f, r / d)), phi) * r;
+                Vec3 dir2 = normalize(q - v.eye);
+                Vec3 l = inScatter(sunDepth, entry(dir2), v.eye + dir2 * hit(v.eye, dir2, Top, true), v.sun);
+                float* a = &space[(y * W + x) * 4];
+                a[0] = l.x; a[1] = l.y; a[2] = l.z; a[3] = 1;
+            }
+        for (int x = 0; x < 256; x++)
+        {
+            float c = 1 / d + (1 - 1 / d) * (x + 0.5f) / 256;
+            Vec3 p = position(std::acos(c), 0), dir = normalize(p - v.eye);
+            Vec3 t = exp(beta * -opticalDepth(entry(dir), p, 48));
+            float* o = &ie[x * 4];
+            o[0] = t.x; o[1] = t.y; o[2] = t.z; o[3] = 1;
+        }
+        earthIv.update(gpu, copyPass, W, H, iv);
+        spaceIv.update(gpu, copyPass, W, H, space);
+        earthIe.update(gpu, copyPass, 256, 1, ie);
+    }
+
+    void drawEarth(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const View& v, const Mat4& mvp)
+    {
+        Mat4 toEye = { { { axisX.x, axisX.y, axisX.z, 0 }, { axisY.x, axisY.y, axisY.z, 0 }, { axisZ.x, axisZ.y, axisZ.z, 0 }, { 0, 0, 0, 1 } } };
+        const float whole[4] = { 0, 0, 1, 2 };   // offset, scale, and the width of the texture on the unit cube
+        earth.vp.set("_OffsetAndScaleEarthCurrent", whole, 4);
+        earth.vp.set("_OffsetAndScaleEarthPrevious", whole, 4);
+        earth.vp.set("_OffsetAndScaleSpecular", whole, 4);
+        earth.vp.set("_OffsetAndScaleCloud", whole, 4);
+        earth.vp.set("_LOD", { 1000, 1001 });     // no level-of-detail blending
+        earth.vp.set("_MVP", mvp);
+        earth.vp.set("_MVPLast", mvp);
+        earth.vp.set("_FunkyRot", toEye);
+        earth.vp.set("_Setupx", { 1, 0, 0 });
+        earth.vp.set("_Setupz", { 0, 0, 1 });
+        earth.vp.set("_Eye", { v.eye.x, v.eye.y, v.eye.z, 1 });
+        earth.vp.set("_SunDirection", { v.sun.x, v.sun.y, v.sun.z, 0 });
+        earth.vp.set("_Params", { thetaMax, std::cos(thetaMax), 0, 0 });
+
+        // Sunlight on the ground is column y - column x * lookup alpha.
+        Mat4 stuff{};
+        stuff[0][0] = groundLight.slope.x; stuff[1][0] = groundLight.slope.y; stuff[2][0] = groundLight.slope.z;
+        stuff[0][1] = groundLight.offset.x; stuff[1][1] = groundLight.offset.y; stuff[2][1] = groundLight.offset.z;
+        earth.fp.set("_EarthStuff", stuff);
+        earth.fp.set("_Attn", { look.groundBrightness, look.hazeSky });
+        earth.fp.set("_SunDirection", { v.sun.x, v.sun.y, v.sun.z, 0 });
+        earth.fp.set("_CloudParams", { 0.149992f, 0, 0.352999f, 0.305f });   // PARALLAX, BIAS, BLEND, BRIGHTNESS
+        earth.fp.set("_CloudShadowAndStretch", { 0.81f, 1, 0, 0 });      // SHADOW BIAS, SHADOW STREN
+
+        earth.set("_AtmEarthIv", earthIv.texture, smooth);
+        earth.set("_AtmEarthIeCst", earthIe.texture, smooth);
+        earth.set("_SpecPow", specPow.texture, smooth);
+        earth.set("preexpose_Noise", noise, nearest);
+        earth.set("preexpose_ExposeTex1", expose1, repeat);
+        earth.set("preexpose_ExposeTex0", expose0, repeat);
+        for (int i = 0; i < 6; i++)
+        {
+            // Columns of _Pos are the four corners, clockwise from the top left of the image.
+            Face f = cubeFace(i);
+            Vec3 c[4] = { f.center - f.right - f.down, f.center + f.right - f.down, f.center + f.right + f.down, f.center - f.right + f.down };
+            Mat4 corners{};
+            for (int k = 0; k < 4; k++) { corners[0][k] = c[k].x; corners[1][k] = c[k].y; corners[2][k] = c[k].z; corners[3][k] = 1; }
+            earth.vp.set("_Pos", corners);
+            earth.set("_EarthCurrentTex", ground[i], surface);
+            earth.set("_EarthPreviousTex", ground[i], surface);
+            earth.set("_CloudTex", clouds[i], surface);
+            earth.set("_SpecularTex", specular[i], surface);
+            earth.apply(cmd, pass);
+            grid.draw(pass);
+        }
+    }
+
+    void drawHalo(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const View& v, const Mat4& mvp)
+    {
+        halo.vp.set("_ModelviewProjection", mvp);
+        halo.vp.set("_Eye", { v.eye.x, v.eye.y, v.eye.z, 1 });
+        halo.vp.set("_Setupx", axisX);
+        halo.vp.set("_Setupy", axisY);
+        halo.vp.set("_Setupz", axisZ);
+        // Degrees the sun is above Earth's edge, which drives the sunrise glow.
+        float sunAngle = std::acos(std::clamp(-dot(axisZ, v.sun), -1.0f, 1.0f)), earthAngle = std::asin(1 / length(v.eye));
+        halo.fp.set("_Params", { 0, 0, 1, 0.608f });                     // BLACK FADE
+        halo.fp.set("_AtmFactor", { look.hazeSky });
+        halo.fp.set("_AsahiIndicator", { std::clamp((sunAngle - earthAngle) * 180 / Pi, look.sunriseStart, look.sunriseEnd) });
+        halo.fp.set("_Asahi", { look.sunriseU, look.sunriseV, look.sunriseStart, look.sunriseEnd });
+        halo.set("_AtmSpaceIv", spaceIv.texture, smooth);
+        halo.set("preexpose_ExposeTex1", expose1, repeat);
+        halo.set("preexpose_ExposeTex0", expose0, repeat);
+        halo.apply(cmd, pass);
+        ring.draw(pass);
+    }
+
+    void drawStars(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const View& v, Mat4 sky)
+    {
+        sky[2] = { 0, 0, 0, 0 };   // depth is not used
+        stars.fp.set("_Brightness", { look.starsFactor * starBrightness, look.starsPower });
+        stars.fp.set("_Whiteness", { look.starsWhiteness });
+        stars.set("_Tex", starTile, repeat);
+        stars.set("preexpose_ExposeTex1", expose1, repeat);
+        stars.set("preexpose_ExposeTex0", expose0, repeat);
+        // In this world Earth stands still and the sun goes round, so the stars turn with the sun.
+        float c = 1, s = 0, r = std::hypot(v.sun.x, v.sun.y);
+        if (r > 1e-6f) { c = v.sun.x / r; s = v.sun.y / r; }
+        auto turn = [&](Vec3 a) { return Vec3{ c * a.x - s * a.y, s * a.x + c * a.y, a.z }; };
+        for (int i = 0; i < 6; i++)
+        {
+            Face f = cubeFace(i);
+            Vec3 right = turn(f.right), down = turn(f.down), center = turn(f.center);
+            Mat4 place = { { { right.x, -down.x, 0, center.x }, { right.y, -down.y, 0, center.y }, { right.z, -down.z, 0, center.z }, { 0, 0, 0, 1 } } };
+            stars.vp.set("_ModelviewProjection", multiply(sky, place));
+            stars.apply(cmd, pass);
+            starFace.draw(pass);
+        }
+    }
+
+    // Light left after crossing the atmosphere along a whole ray that passes Earth's centre at a distance r.
+    Vec3 transmittancePast(float r) const
+    {
+        using namespace atmosphere;
+        if (r >= Top) return { 1, 1, 1 };
+        float half = std::sqrt(Top * Top - r * r);
+        return exp(beta() * -opticalDepth({ -half, r, 0 }, { half, r, 0 }, 64));
+    }
+
+    // Turns the scene into a picture with colours from 0 to 1.
+    void toneMap(SDL_GPUCommandBuffer* cmd)
+    {
+        SDL_GPUColorTargetInfo screen{};
+        screen.texture = toned;
+        screen.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        screen.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &screen, 1, nullptr);
+        tone.fp.set("params", { exposure.value, look.whiteLevel });
+        tone.set("hdr", hdrColour, nearest);
+        tone.apply(cmd, pass);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
+        SDL_EndGPURenderPass(pass);
+    }
+
+    // Sets up the moon and returns whether it can be in the picture.
+    bool placeMoon(const View& v, Mat4 sky)
+    {
+        const float Radius = 0.2725f;   // of Earth's
+        Vec3 away = v.moon - v.eye;
+        float distance = length(away), size = Radius / distance * moonSize;
+        Vec3 d = away * (1 / distance);
+
+        const float centre[4] = { d.x, d.y, d.z, 1 };
+        float clip[4] = {};
+        for (int i = 0; i < 4; i++) for (int k = 0; k < 4; k++) clip[i] += sky[i][k] * centre[k];
+        if (clip[3] <= 0 || std::fabs(clip[0]) > clip[3] * 1.05f || std::fabs(clip[1]) > clip[3] * 1.05f) return false;
+
+        sky[2] = sky[3];
+        for (float& x : sky[2]) x *= 0.999999f;   // behind Earth, as for the sun
+        // The same side always faces Earth.
+        Vec3 x = normalize(v.moon) * -1, y = normalize(cross({ 0, 0, 1 }, x)), z = cross(x, y);
+        Mat4 turn = { { { x.x, y.x, z.x, 0 }, { x.y, y.y, z.y, 0 }, { x.z, y.z, z.z, 0 }, { 0, 0, 0, 1 } } };
+        Mat4 place = turn;
+        for (int i = 0; i < 3; i++) { for (int k = 0; k < 3; k++) place[i][k] *= size; place[i][3] = centre[i]; }
+        moon.vp.set("_MPM", multiply(sky, place));
+        moon.vp.set("_MIT", turn);
+        moon.vp.set("_Light", v.sun);
+        moon.vp.set("_Brightness", { 1.00006f });              // MOON BRIGHT
+        // The moon fades where the sky's blue nears twice this. Sony's value is not in earth.qrc.
+        moon.fp.set("_Atm", { 0.5f });
+        moon.fp.set("_Scale", { 1.0f / width, -1.0f / height });   // the shader counts rows from the bottom; the sampler repeats
+        moon.fp.set("_HDRParams", { exposure.value, 1 / (look.whiteLevel * look.whiteLevel), 0, 0 });
+        moon.set("_Screen", toned, nearest);
+        moon.set("_Tex", moonMap, surface);
+        moon.set("preexpose_ExposeTex1", expose1, repeat);
+        moon.set("preexpose_ExposeTex0", expose0, repeat);
+        return true;
+    }
+
+    void drawSun(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const View& v, Mat4 sky)
+    {
+        sky[2] = sky[3];
+        for (float& x : sky[2]) x *= 0.999999f;   // just in front of the far plane, so behind Earth
+        Vec3 right = normalize(cross(v.sun, std::fabs(v.sun.z) < 0.9f ? Vec3{ 0, 0, 1 } : Vec3{ 1, 0, 0 })), up = cross(right, v.sun);
+        bool pastEarth = dot(axisZ, v.sun) < 0;
+
+        Vec3 r = right * SunRadius, u = up * SunRadius, c = v.eye + v.sun;
+        Mat4 place = { { { r.x, u.x, 0, v.sun.x }, { r.y, u.y, 0, v.sun.y }, { r.z, u.z, 0, v.sun.z }, { 0, 0, 0, 1 } } };
+        sunDisc.vp.set("_MPM", multiply(sky, place));
+        place[0][3] = c.x; place[1][3] = c.y; place[2][3] = c.z;
+        sunDisc.vp.set("_QuadTransform", place);
+        sunDisc.vp.set("_CamPos", v.eye);
+        sunDisc.fp.set("_CamPos", v.eye);
+        sunDisc.fp.set("_AtmRad", { atmosphere::Top });
+        sunDisc.fp.set("_HorizAttn", pastEarth ? transmittancePast(1.002f) : Vec3{ 1, 1, 1 });
+        // The PS3 undid the tone mapping of the picture behind the sun and added to it. Here the sun is simply
+        // blended in before tone mapping, so it gets a black picture.
+        sunDisc.fp.set("_ScreenSize", { 1, 1 });
+        sunDisc.fp.set("_HDRParams", { 1, 1, 0, 0 });
+        sunDisc.set("_Tex", disc, smooth);
+        sunDisc.set("_Screen", black, smooth);
+        sunDisc.set("preexpose_ExposeTex1", expose1, repeat);
+        sunDisc.set("preexpose_ExposeTex0", expose0, repeat);
+        sunDisc.apply(cmd, pass);
+        square.draw(pass);
+    }
+};
+
+// ---- program ----
+
+const View SonyViews[10] = {   // earth/camera/views.txt
+    { { 1.44094f, -0.775129f, 0.101691f }, { 0.627144f, -0.277511f, -0.198493f }, { -0.556286f, -0.816485f, 0.15459f }, {} },
+    { { 0.204872f, -0.96446f, 0.494347f }, { 0.806419f, -0.165906f, 0.473106f }, { 0.773099f, -0.575264f, 0.26719f }, {} },
+    { { 0.967873f, -0.507445f, -0.447211f }, { 0.634513f, -0.277953f, 0.467232f }, { 0.176141f, 0.968005f, -0.178722f }, {} },
+    { { 1.26552f, 4.10793f, 0.571134f }, { 1.2334f, 3.12243f, 0.404542f }, { 0.571038f, -0.154891f, 0.806179f }, {} },
+    { { 0.888353f, -0.59669f, 0.779265f }, { 0.422026f, 0.195101f, 0.384795f }, { 0.839021f, 0.254573f, -0.480871f }, {} },
+    { { 1.95592f, -0.45782f, -1.00303f }, { 1.22599f, -0.275096f, -0.344386f }, { 0.649864f, -0.113123f, 0.751585f }, {} },
+    { { 0.578377f, 0.734258f, -0.668724f }, { 0.628489f, 0.522955f, 0.307411f }, { 0.975077f, 0.221859f, -0.00203224f }, {} },
+    { { 0.198949f, 0.705864f, 1.97533f }, { 0.148534f, 0.435372f, 1.01393f }, { 0.998562f, 0.00393033f, -0.053469f }, {} },
+    { { -1.02189f, 0.766253f, 0.500611f }, { -0.0315643f, 0.716997f, 0.630304f }, { -0.0491416f, 0.749687f, 0.659966f }, {} },
+    { { 2.56622f, -0.91969f, -3.64661f }, { 2.03882f, -0.725666f, -2.81944f }, { 0.394096f, 0.918369f, 0.0358585f }, {} },
+};
+
+// One of Sony's camera paths, as written by prepare_camera.ps1
+struct CameraPath
+{
+    struct Key { float time; Vec3 eye, center, up; float fovy; };
+    std::vector<Key> keys;
+    Vec3 sun{ 1, 0, 0 };
+    bool sunFollows = false;   // the sun keeps an angle to the camera, measured around the y axis
+    float sunAngle = 0;        // degrees
+    float speed = 1;
+    Look look;
+
+    void load(const std::string& text)
+    {
+        std::istringstream lines(text);
+        std::string line;
+        while (std::getline(lines, line))
+        {
+            std::replace(line.begin(), line.end(), '=', ' ');
+            std::istringstream in(line);
+            std::string word;
+            in >> word;
+            if (word == "time")
+            {
+                Key k{ 0, {}, {}, {}, 42.5f };
+                std::string eye, center, up;
+                in >> k.time >> eye >> k.eye.x >> k.eye.y >> k.eye.z >> center >> k.center.x >> k.center.y >> k.center.z
+                   >> up >> k.up.x >> k.up.y >> k.up.z;
+                if (!in || eye != "eye" || center != "center" || up != "up") throw std::runtime_error("bad camera path: " + line);
+                if (in >> word && word == "fovy" && !(in >> k.fovy)) throw std::runtime_error("bad camera path: " + line);
+                if (!keys.empty() && k.time <= keys.back().time) throw std::runtime_error("camera path goes back in time: " + line);
+                keys.push_back(k);
+            }
+            else if (word == "sun") in >> sun.x >> sun.y >> sun.z;
+            else if (word == "anim_speed") in >> speed;
+            else if (word == "look")
+            {
+                float value = 0;
+                if (!(in >> word >> value)) throw std::runtime_error("bad camera path: " + line);
+                look.set(word, value);
+            }
+            else if (word == "sun_follows") { in >> sunAngle; sunFollows = true; }
+        }
+        if (keys.size() < 2 || speed <= 0) throw std::runtime_error("bad camera path");
+        sun = normalize(sun);
+    }
+
+    float length() const { return keys.back().time; }
+
+    // A smooth curve through all the keys. How Sony's program joined them is not known.
+    View at(float time) const
+    {
+        time = std::clamp(time, keys.front().time, keys.back().time);
+        size_t i = 0;
+        while (i + 2 < keys.size() && time >= keys[i + 1].time) i++;
+        const Key &a = keys[i], &b = keys[i + 1], &before = keys[i ? i - 1 : 0], &after = keys[std::min(i + 2, keys.size() - 1)];
+        float d = b.time - a.time, t = (time - a.time) / d, t2 = t * t, t3 = t2 * t;
+        auto curve = [&](auto p, auto q, auto r, auto s)
+        {
+            auto from = (r - p) * (d / (b.time - before.time)), to = (s - q) * (d / (after.time - a.time));
+            return q * (2 * t3 - 3 * t2 + 1) + from * (t3 - 2 * t2 + t) + r * (3 * t2 - 2 * t3) + to * (t3 - t2);
+        };
+        View v;
+        v.eye = curve(before.eye, a.eye, b.eye, after.eye);
+        v.center = curve(before.center, a.center, b.center, after.center);
+        v.up = normalize(curve(before.up, a.up, b.up, after.up));
+        v.fovy = curve(before.fovy, a.fovy, b.fovy, after.fovy);
+        v.sun = sun;
+        if (sunFollows)
+        {
+            float a = std::atan2(v.eye.x, v.eye.z) + sunAngle * Pi / 180, r = std::hypot(sun.x, sun.z);
+            v.sun = { r * std::sin(a), sun.y, r * std::cos(a) };
+        }
+        return v;
+    }
+};
+
+struct State
+{
+    enum Mode { Free, Path, Show } mode = Free;
+    CameraPath path;
+    int shot = 0;       // of the show
+    float time = 0;     // on the path
+    float lon = 20, lat = 15, distance = 3.6f, sunLon = 60, sunLat = 8;
+    float moon = 115;   // degrees east of the sun: 0 is new, 180 is full
+    int sony = -1;
+    bool spin = true;
+
+    View view() const
+    {
+        if (mode != Free)
+        {
+            View v = path.at(time);
+            v.moon = moonPosition(v.sun, moon);
+            return v;
+        }
+        View v;
+        if (sony >= 0) v = SonyViews[sony];
+        else v = { fromLonLat(lon, lat) * distance, { 0, 0, 0 }, { 0, 0, 1 }, {} };
+        v.sun = sony >= 0 ? normalize({ 0.988368f, 0, 0.152079f }) : fromLonLat(sunLon, sunLat);
+        v.moon = moonPosition(v.sun, moon);
+        return v;
+    }
+
+    // The show is made of Sony's presets: 0, 0a, 0b, 1, 1a and so on to 9b.
+    static constexpr int Shots = 30;
+    static std::string shotName(int i) { return std::to_string(i / 3) + std::string(i % 3 ? 1 : 0, char('a' + i % 3 - 1)); }
+
+    void play(Mode m, int which = 0)
+    {
+        mode = m;
+        time = 0;
+        shot = which % Shots;
+        path = {};
+        if (m != Free) path.load(readFile(root + "camera/" + (m == Path ? "main" : shotName(shot)) + ".path"));
+    }
+
+    bool shotLooks = true;   // or the main look for everything
+    Look look() const { return mode != Free && shotLooks ? path.look : Look{}; }
+
+    void showView(int view) { mode = Free; sony = view; }   // -1 for the free camera
+
+    // Moves everything on. Returns true when the picture cuts to a new place.
+    bool advance(float seconds)
+    {
+        if (!spin) return false;
+        if (mode == Free)
+        {
+            lon += seconds * 1.5f;
+            sunLon -= seconds * 3;
+            moon += seconds * 3 / 29.53f;
+            return false;
+        }
+        time += seconds * path.speed;
+        if (time < path.length()) return false;
+        play(mode, shot + (mode == Show));
+        return true;
+    }
+};
+
+void saveScreenshot(Gpu& gpu, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* texture, const std::string& path, int w, int h)
+{
+    SDL_GPUTransferBuffer* transfer = gpu.createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 4);
+    gpu.transfers.push_back(transfer);
+    SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
+    SDL_GPUTextureRegion from{};
+    from.texture = texture;
+    from.w = w; from.h = h; from.d = 1;
+    SDL_GPUTextureTransferInfo to{};
+    to.transfer_buffer = transfer;
+    SDL_DownloadFromGPUTexture(pass, &from, &to);
+    SDL_EndGPUCopyPass(pass);
+    SDL_GPUFence* fence = check(SDL_SubmitGPUCommandBufferAndAcquireFence(cmd));
+    bool done = SDL_WaitForGPUFences(gpu.device, true, &fence, 1);
+    SDL_ReleaseGPUFence(gpu.device, fence);
+    check(done);
+    void* pixels = check(SDL_MapGPUTransferBuffer(gpu.device, transfer, false));
+    SDL_Surface* s = SDL_CreateSurfaceFrom(w, h, SDL_PIXELFORMAT_RGBA32, pixels, w * 4);
+    if (!s || !SDL_SavePNG(s, path.c_str())) throw std::runtime_error(std::string("cannot save screenshot: ") + SDL_GetError());
+    SDL_DestroySurface(s);
+    SDL_UnmapGPUTransferBuffer(gpu.device, transfer);
+}
+
+int run(int argc, char** argv)
+{
+    State state;
+    std::string screenshot, driver;
+    bool debug = false, glow = true;
+    float starBrightness = 1, exposure = 0, moonSize = 1;
+    root = std::string(SDL_GetBasePath()) + "data/";
+    for (int i = 1; i < argc; i++)
+    {
+        std::string a = argv[i];
+        auto next = [&]() -> const char* { if (++i >= argc) throw std::runtime_error("missing value after " + a); return argv[i]; };
+        if (a == "--lon") state.lon = std::stof(next());
+        else if (a == "--lat") state.lat = std::stof(next());
+        else if (a == "--distance") state.distance = std::stof(next());
+        else if (a == "--sun-lon") state.sunLon = std::stof(next());
+        else if (a == "--sun-lat") state.sunLat = std::stof(next());
+        else if (a == "--moon") state.moon = std::stof(next());
+        else if (a == "--moon-size") moonSize = std::stof(next());
+        else if (a == "--view") state.sony = std::clamp(std::stoi(next()), 0, 9);
+        else if (a == "--path") state.play(State::Path);
+        else if (a == "--show") state.play(State::Show);
+        else if (a == "--shot")                       // the show from this shot on, for example 7a
+        {
+            std::string shot = next();
+            int n = 0;
+            while (n < State::Shots && State::shotName(n) != shot) n++;
+            if (n == State::Shots) throw std::runtime_error("there is no shot " + shot);
+            state.play(State::Show, n);
+        }
+        else if (a == "--main-look") state.shotLooks = false;   // instead of the look of each shot
+        else if (a == "--time") state.time = std::stof(next());   // where to start on the path, after the options above
+        else if (a == "--screenshot") screenshot = next();
+        else if (a == "--stars") starBrightness = std::stof(next());
+        else if (a == "--no-bloom") glow = false;
+        else if (a == "--exposure") exposure = std::stof(next());   // instead of automatic
+        else if (a == "--gpu") driver = next();       // vulkan or direct3d12
+        else if (a == "--debug") debug = true;        // API checks and, where installed, validation layers
+        else if (a == "--root") root = std::string(next()) + "/";   // before the camera options
+        else throw std::runtime_error("unknown option " + a);
+    }
+
+    if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+    Gpu gpu;
+    gpu.init(driver, debug);
+    std::string name = SDL_GetGPUDeviceDriver(gpu.device);
+    Scene scene(gpu);
+    scene.starBrightness = starBrightness;
+    scene.glow = glow;
+    scene.moonSize = moonSize;
+    if (exposure > 0) { scene.exposure.fixed = true; scene.exposure.value = exposure; }
+
+    if (!screenshot.empty())
+    {
+        const int w = 1280, h = 720;
+        const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+        scene.init(format);
+        gpu.textures.push_back(gpu.createTexture(w, h, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+        SDL_GPUTexture* target = gpu.textures.back();
+        scene.setLook(state.look());
+        scene.settle(state.view(), w, h);
+        SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(gpu.device));
+        scene.draw(cmd, state.view(), w, h, target, 0);
+        saveScreenshot(gpu, cmd, target, screenshot, w, h);
+        SDL_Log("saved with %s, exposure %.3f, average brightness %.3f", name.c_str(), scene.exposure.value, scene.exposure.average);
+        return 0;
+    }
+
+    SDL_Window* window = check(SDL_CreateWindow("PS3 Earth shader test", 1280, 720, SDL_WINDOW_RESIZABLE));
+    check(SDL_ClaimWindowForGPUDevice(gpu.device, window));
+    scene.init(SDL_GetGPUSwapchainTextureFormat(gpu.device, window));
+
+    bool running = true, cut = true;   // cut: the picture jumps to something new
+    Uint64 last = SDL_GetTicksNS(), counted = last;
+    int frames = 0;
+    while (running)
+    {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+        {
+            if (e.type == SDL_EVENT_QUIT) running = false;
+            else if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK))
+            {
+                state.showView(-1);
+                float speed = 0.12f * std::min(1.5f, state.distance - 1);
+                state.lon -= e.motion.xrel * speed;
+                state.lat = std::clamp(state.lat + e.motion.yrel * speed, -89.0f, 89.0f);
+            }
+            else if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_RMASK))
+            {
+                state.sunLon += e.motion.xrel * 0.3f;
+                state.sunLat = std::clamp(state.sunLat - e.motion.yrel * 0.1f, -23.4f, 23.4f);
+            }
+            else if (e.type == SDL_EVENT_MOUSE_WHEEL)
+                state.distance = 1 + std::clamp((state.distance - 1) * std::pow(0.9f, e.wheel.y), 0.05f, 9.0f);
+            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)
+            {
+                if (e.key.key == SDLK_ESCAPE) running = false;
+                else if (e.key.key == SDLK_SPACE) state.spin = !state.spin;
+                else if (e.key.key == SDLK_O) state.showView(-1);
+                else if (e.key.key == SDLK_C) { state.play(State::Path); cut = true; }
+                else if (e.key.key == SDLK_S) { state.play(State::Show); cut = true; }
+                else if (e.key.key == SDLK_N && state.mode == State::Show) { state.play(State::Show, state.shot + 1); cut = true; }
+                else if (e.key.key == SDLK_L) state.shotLooks = !state.shotLooks;
+                else if (e.key.key == SDLK_B) scene.glow = !scene.glow;
+                else if (e.key.key == SDLK_E) scene.exposure.fixed = !scene.exposure.fixed;
+                else if (e.key.key >= SDLK_0 && e.key.key <= SDLK_9) state.showView(int(e.key.key - SDLK_0));
+            }
+        }
+        Uint64 now = SDL_GetTicksNS();
+        float dt = std::min(0.1f, (now - last) * 1e-9f);
+        last = now;
+        if (state.advance(dt)) cut = true;
+
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
+        if (scene.setLook(state.look())) cut = true;
+        int pw = 0, ph = 0;
+        if (cut && SDL_GetWindowSizeInPixels(window, &pw, &ph) && pw > 0 && ph > 0)
+        {
+            scene.settle(state.view(), pw, ph);
+            cut = false;
+        }
+        SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(gpu.device));
+        SDL_GPUTexture* target = nullptr;
+        Uint32 w = 0, h = 0;
+        if (!SDL_WaitAndAcquireGPUSwapchainTexture(cmd, window, &target, &w, &h))
+        {
+            std::string error = SDL_GetError();
+            SDL_CancelGPUCommandBuffer(cmd);
+            throw std::runtime_error(error);
+        }
+        if (target) scene.draw(cmd, state.view(), int(w), int(h), target, dt);
+        scene.exposure.submit(cmd);
+        if (!target) { SDL_Delay(10); continue; }
+        frames++;
+        if (now - counted > 1000000000)
+        {
+            std::string title = "PS3 Earth shader test - " + name + ", " + std::to_string(int(frames * 1e9 / (now - counted) + 0.5)) +
+                                " fps, scattering tables " + std::to_string(scene.atmosphereTime / frames / 1000) + " us per frame, exposure " + std::to_string(scene.exposure.value).substr(0, 5);
+            if (state.mode == State::Path) title += ", camera path";
+            if (state.mode == State::Show) title += ", shot " + State::shotName(state.shot);
+            if (state.mode != State::Free) title += " at " + std::to_string(int(state.time)) + " of " + std::to_string(int(state.path.length())) + " s";
+            SDL_SetWindowTitle(window, title.c_str());
+            counted = now;
+            frames = 0;
+            scene.atmosphereTime = 0;
+        }
+    }
+    SDL_WaitForGPUIdle(gpu.device);
+    SDL_ReleaseWindowFromGPUDevice(gpu.device, window);
+    SDL_DestroyWindow(window);
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    try { return run(argc, argv); }
+    catch (const std::exception& e)
+    {
+        SDL_Log("%s", e.what());
+        // A box would hang a scripted run, so screenshots only log the error.
+        bool scripted = false;
+        for (int i = 1; i < argc; i++) scripted |= std::strcmp(argv[i], "--screenshot") == 0;
+        if (!scripted) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PS3 Earth shader test", e.what(), nullptr);
+        return 1;
+    }
+}

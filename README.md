@@ -65,9 +65,10 @@ The program is `build/linux/bin/globe`. It needs a Vulkan driver. `cpack --prese
 | **Space** | Pause |
 | **L** | Each shot's own look, or the main look |
 | **B** / **E** | Glow / automatic exposure on and off |
-| **Esc** | Quit |
+| **F** | Fullscreen on and off |
+| **Esc** | Leave fullscreen, or quit |
 
-To start with the show, run `globe --show`. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
+To start with the show in fullscreen, run `globe --show --fullscreen`. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
 ## Status
 

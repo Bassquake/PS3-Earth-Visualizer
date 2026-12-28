@@ -1796,7 +1796,7 @@ int run(int argc, char** argv)
 {
     State state;
     std::string screenshot, driver;
-    bool debug = false, glow = true;
+    bool debug = false, glow = true, fullscreen = false;
     float starBrightness = 1, exposure = 0, moonSize = 1;
     root = std::string(SDL_GetBasePath()) + "data/";
     for (int i = 1; i < argc; i++)
@@ -1826,6 +1826,7 @@ int run(int argc, char** argv)
         else if (a == "--screenshot") screenshot = next();
         else if (a == "--stars") starBrightness = std::stof(next());
         else if (a == "--no-bloom") glow = false;
+        else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--exposure") exposure = std::stof(next());   // instead of automatic
         else if (a == "--gpu") driver = next();       // vulkan or direct3d12
         else if (a == "--debug") debug = true;        // API checks and, where installed, validation layers
@@ -1863,6 +1864,15 @@ int run(int argc, char** argv)
     check(SDL_ClaimWindowForGPUDevice(gpu.device, window));
     scene.init(SDL_GetGPUSwapchainTextureFormat(gpu.device, window));
 
+    // Fullscreen covers the whole screen, without a title bar, taskbar or mouse pointer.
+    auto setFullscreen = [&](bool on)
+    {
+        if (!SDL_SetWindowFullscreen(window, on)) { SDL_Log("no fullscreen: %s", SDL_GetError()); return; }
+        fullscreen = on;
+        if (on) SDL_HideCursor(); else SDL_ShowCursor();
+    };
+    if (fullscreen) setFullscreen(true);
+
     bool running = true, cut = true;   // cut: the picture jumps to something new
     Uint64 last = SDL_GetTicksNS(), counted = last;
     int frames = 0;
@@ -1888,7 +1898,8 @@ int run(int argc, char** argv)
                 state.distance = 1 + std::clamp((state.distance - 1) * std::pow(0.9f, e.wheel.y), 0.05f, 9.0f);
             else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)
             {
-                if (e.key.key == SDLK_ESCAPE) running = false;
+                if (e.key.key == SDLK_ESCAPE) { if (fullscreen) setFullscreen(false); else running = false; }
+                else if (e.key.key == SDLK_F) setFullscreen(!fullscreen);
                 else if (e.key.key == SDLK_SPACE) state.spin = !state.spin;
                 else if (e.key.key == SDLK_O) state.showView(-1);
                 else if (e.key.key == SDLK_C) { state.play(State::Path); cut = true; }

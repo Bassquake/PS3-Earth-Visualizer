@@ -224,6 +224,7 @@ Vec3 inScatter(const SunDepth& sunDepth, Vec3 a, Vec3 b, Vec3 sun)
 // ---- SDL GPU helpers ----
 
 std::string root;
+const char* const AppName = "PS3 Earth Visualizer v" EARTH_VERSION;   // the version is set in CMakeLists.txt
 
 template <typename T> T* check(T* p)
 {
@@ -1965,6 +1966,7 @@ int run(int argc, char** argv)
         else throw std::runtime_error("unknown option " + a);
     }
 
+    SDL_SetAppMetadata("PS3 Earth Visualizer", EARTH_VERSION, "ps3-earth");
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
     Gpu gpu;
     gpu.init(driver, debug);
@@ -1990,7 +1992,12 @@ int run(int argc, char** argv)
         return 0;
     }
 
-    SDL_Window* window = check(SDL_CreateWindow("PS3 Earth shader test", 1280, 720, SDL_WINDOW_RESIZABLE));
+    SDL_Window* window = check(SDL_CreateWindow(AppName, 1280, 720, SDL_WINDOW_RESIZABLE));
+#ifndef _WIN32   // Windows takes the icon from the program itself, in the size it needs
+    SDL_Surface* icon = loadSurface(root + "icon.png");
+    if (!SDL_SetWindowIcon(window, icon)) SDL_Log("no window icon: %s", SDL_GetError());   // not every desktop has them
+    SDL_DestroySurface(icon);
+#endif
     check(SDL_ClaimWindowForGPUDevice(gpu.device, window));
     scene.init(SDL_GetGPUSwapchainTextureFormat(gpu.device, window));
 
@@ -2070,7 +2077,7 @@ int run(int argc, char** argv)
         frames++;
         if (now - counted > 1000000000)
         {
-            std::string title = "PS3 Earth shader test - " + name + ", " + std::to_string(int(frames * 1e9 / (now - counted) + 0.5)) +
+            std::string title = std::string(AppName) + " - " + name + ", " + std::to_string(int(frames * 1e9 / (now - counted) + 0.5)) +
                                 " fps, scattering tables " + std::to_string(scene.atmosphereTime / frames / 1000) + " us per frame, exposure " + std::to_string(scene.exposure.value).substr(0, 5);
             if (state.mode == State::Path) title += ", camera path";
             if (state.mode == State::Show) title += ", shot " + State::shotName(state.shot);
@@ -2096,7 +2103,7 @@ int main(int argc, char** argv)
         // A box would hang a scripted run, so screenshots only log the error.
         bool scripted = false;
         for (int i = 1; i < argc; i++) scripted |= std::strcmp(argv[i], "--screenshot") == 0;
-        if (!scripted) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "PS3 Earth shader test", e.what(), nullptr);
+        if (!scripted) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, AppName, e.what(), nullptr);
         return 1;
     }
 }

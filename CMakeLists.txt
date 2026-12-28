@@ -17,7 +17,7 @@
 # To run, it needs a Vulkan driver (mesa-vulkan-drivers, or the graphics card's own).
 
 cmake_minimum_required(VERSION 3.25)
-project(PS3Earth VERSION 0.1 LANGUAGES C CXX)
+project(PS3Earth VERSION 0.1 LANGUAGES C CXX)   # the release version, shown in the window title and package names
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -50,6 +50,12 @@ endif()
 # ---- the program ----
 
 add_executable(globe src/main.cpp)
+set_source_files_properties(src/main.cpp PROPERTIES COMPILE_DEFINITIONS "EARTH_VERSION=\"${PROJECT_VERSION}\"")
+if(WIN32)   # the icon and version that Explorer shows
+    configure_file(src/globe.rc.in globe.rc @ONLY)
+    target_sources(globe PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/globe.rc")
+    set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/globe.rc" PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/icon.ico")
+endif()
 target_compile_features(globe PRIVATE cxx_std_17)
 target_link_libraries(globe PRIVATE SDL3::SDL3-shared)
 # Everything sits in one folder, which can be moved or copied as a whole.
@@ -157,6 +163,7 @@ endforeach()
 foreach(file stars.png sun_disc.png optical_depth.dump ground_light.dump)
     stage_file("${CMAKE_SOURCE_DIR}/textures/${file}" "textures/${file}")
 endforeach()
+stage_file("${CMAKE_SOURCE_DIR}/src/icon.png" "icon.png")   # the window's icon on Linux
 add_custom_target(data ALL DEPENDS ${data_files})
 add_dependencies(globe data)
 
@@ -183,7 +190,7 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
 else()
     set(arch x64)
 endif()
-set(CPACK_PACKAGE_FILE_NAME "ps3-earth-${system}-${arch}")
+set(CPACK_PACKAGE_FILE_NAME "ps3-earth-v${PROJECT_VERSION}-${system}-${arch}")
 if(WIN32)
     set(CPACK_GENERATOR ZIP)
 else()

@@ -675,10 +675,10 @@ public:
         if (!fixed) value = std::min(std::max(value, min), max);
     }
 
-    void resize(int w, int h)
+    void resize(int w, int h, int margin)
     {
         release();
-        width = w; height = h;
+        width = w; height = h; edge = margin;
         transfer = gpu->createTransfer(SDL_GPU_TRANSFERBUFFERUSAGE_DOWNLOAD, w * h * 8);
     }
 
@@ -718,6 +718,7 @@ public:
         SDL_GPUCopyPass* pass = SDL_BeginGPUCopyPass(cmd);
         SDL_GPUTextureRegion from{};
         from.texture = small;
+        from.x = from.y = edge;
         from.w = width; from.h = height; from.d = 1;
         SDL_GPUTextureTransferInfo to{};
         to.transfer_buffer = transfer;
@@ -734,14 +735,14 @@ public:
     }
 
 private:
-    // With this the brightness of shot 0a matches a video of it on a PS3. Why Sony's own numbers come out darker is not known.
-    static constexpr float Scale = 1.3f;
+    // With this the brightness of shots 0a and 8 matches videos of them on a PS3. Why Sony's own numbers come out darker is not known.
+    static constexpr float Scale = 1.35f;
     static constexpr float Key = Scale, Speed = 0.01f;
     float min = 0.4f * Scale, max = 1.16f * Scale;
     Gpu* gpu = nullptr;
     SDL_GPUTransferBuffer* transfer = nullptr;
     SDL_GPUFence* fence = nullptr;
-    int width = 0, height = 0;
+    int width = 0, height = 0, edge = 0;
     float target = 1.16f;
     bool recorded = false, settled = false;
 };
@@ -813,10 +814,10 @@ public:
     void resize(int w, int h, AutoExposure& exposure)
     {
         release();
-        auto make = [&](int x, int y)
+        auto make = [&](int x, int y, int margin = 0)
         {
             x = std::max(1, x); y = std::max(1, y);
-            return Image{ gpu->createTexture(x, y, Format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER), x, y };
+            return Image{ gpu->createTexture(x + 2 * margin, y + 2 * margin, Format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER), x, y, margin };
         };
         // From the full picture down to at most twice the glow's size, in halves so that small bright spots are never missed
         steps.push_back(make(w, h));
@@ -824,14 +825,14 @@ public:
         for (int i = 0; i < Levels; i++)
         {
             int x = size >> i, y = int(std::lround(double(size) * h / w / (1 << i)));
-            source[i] = make(x, y);
-            half[i] = make(x, y);
-            blurred[i] = make(x, y);
+            source[i] = make(x, y, Taps);
+            half[i] = make(x, y, Taps);
+            blurred[i] = make(x, y, Taps);
         }
         total = make(source[0].w, source[0].h);
         meterLevel = 0;
         while (source[meterLevel].w > 32) meterLevel++;
-        exposure.resize(source[meterLevel].w, source[meterLevel].h);
+        exposure.resize(source[meterLevel].w, source[meterLevel].h, Taps);
     }
 
     void release()
@@ -856,10 +857,10 @@ public:
 
         for (int i = 0; enabled && i < Levels; i++)
         {
-            blur.vp.set("_Offset", { 1.0f / source[i].w, 0 });
+            blur.vp.set("_Offset", { 1.0f / source[i].fullW(), 0 });
             blur.set("_TexSamp", source[i].texture, smooth);
             run(cmd, blur, half[i].texture);
-            blur.vp.set("_Offset", { 0, 1.0f / source[i].h });
+            blur.vp.set("_Offset", { 0, 1.0f / source[i].fullH() });
             blur.set("_TexSamp", half[i].texture, smooth);
             run(cmd, blur, blurred[i].texture);
         }
@@ -867,6 +868,7 @@ public:
         for (int i = 0; enabled && i < Levels; i++)
         {
             add.fp.set("_Weight", { share[i] });
+            fit(add, blurred[i], total);
             add.set("_TexSamp", blurred[i].texture, smooth);
             add.apply(cmd, pass);
             quad.draw(pass);
@@ -888,7 +890,15 @@ public:
     }
 
 private:
-    struct Image { SDL_GPUTexture* texture = nullptr; int w = 0, h = 0; };
+    // The margin is black, because the glow fades towards the edges of the picture in a video from a PS3. Without it,
+    // blurring would repeat the pixels along the edges.
+    struct Image
+    {
+        SDL_GPUTexture* texture = nullptr;
+        int w = 0, h = 0, margin = 0;   // the size is without the margin
+        int fullW() const { return w + 2 * margin; }
+        int fullH() const { return h + 2 * margin; }
+    };
     static constexpr SDL_GPUTextureFormat Format = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     static constexpr int Levels = 8, Taps = 8;                           // TEX MAX MIP
     int size = 256;
@@ -921,11 +931,19 @@ private:
         SDL_EndGPURenderPass(pass);
     }
 
+    // Places the quad so that the picture in one image lands on the picture in the other, whatever their margins.
+    static void fit(Pipeline& p, const Image& from, const Image& to)
+    {
+        float x = float(from.fullW()) / from.w * to.w / to.fullW(), y = float(from.fullH()) / from.h * to.h / to.fullH();
+        p.vp.set("_ModelviewProjection", Mat4{ { { x, 0, 0, 0 }, { 0, y, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } } });
+    }
+
     void shrinkTo(SDL_GPUCommandBuffer* cmd, const Image& from, const Image& to)
     {
-        shrink.fp.set("_Step", { 0.25f / to.w, 0.25f / to.h });
+        fit(shrink, from, to);
+        shrink.fp.set("_Step", { 0.25f / to.w * from.w / from.fullW(), 0.25f / to.h * from.h / from.fullH() });
         shrink.set("_Tex", from.texture, smooth);
-        run(cmd, shrink, to.texture);
+        run(cmd, shrink, to.texture, SDL_GPU_LOADOP_CLEAR);
     }
 };
 
@@ -1244,14 +1262,14 @@ private:
         SDL_EndGPURenderPass(pass);
     }
 
-    static constexpr float SunRadius = 0.00465f;   // half the sun's width in radians
+    static constexpr float SunRadius = Pi / 360;   // SOLID ANGLE in SUN.mnu, taken as a width of 1 degree. The real sun is half that.
 
     void makeSun()
     {
         square.init(gpu, { -1, -1, 0, 1, 1, -1, 0, 1, -1, 1, 0, 1, 1, 1, 0, 1 }, { 0, 1, 2, 2, 1, 3 });
         black = floatTexture(1, 1, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, { 0, 0, 0, 1 });
 
-        // Sony's disc, times BRIGHTNESS in SUN.mnu, which is just enough to reach the tone mapper's white level
+        // Sony's disc, times BRIGHTNESS in SUN.mnu
         SDL_Surface* image = loadSurface(root + "textures/sun_disc.png");
         std::vector<float> t(image->w * image->h * 4, 1.0f);
         const Uint8* pixels = static_cast<const Uint8*>(image->pixels);

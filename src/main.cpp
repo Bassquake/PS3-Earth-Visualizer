@@ -76,6 +76,8 @@ constexpr float Top = 1.019f;                    // SHELL EPSILON
 constexpr float H0 = 14.78f;                     // density = exp(-H0 * height fraction), about an 8 km scale height
 const Vec3 SunColour = { 1.204f, 1.0f, 1.0f };   // SUN R/G/B
 constexpr float SunIntensity = 16.0f;
+constexpr float HorizonBleed = 0.14f;             // HORIZ BLEED
+constexpr float BlurBoost = 0.75f;                // BLUR BOOST
 
 // Reads a table saved by the PS3 program: big-endian floats, then its dimensions as integers.
 std::vector<float> readDump(const std::string& bytes, size_t values, std::initializer_list<Uint32> dimensions)
@@ -668,7 +670,7 @@ public:
 
     void setLimits(float low, float high)
     {
-        min = low; max = high;
+        min = low * Scale; max = high * Scale;
         target = std::min(std::max(target, min), max);
         if (!fixed) value = std::min(std::max(value, min), max);
     }
@@ -732,8 +734,10 @@ public:
     }
 
 private:
-    static constexpr float Key = 1, Speed = 0.01f;
-    float min = 0.4f, max = 1.16f;
+    // With this the brightness of shot 0a matches a video of it on a PS3. Why Sony's own numbers come out darker is not known.
+    static constexpr float Scale = 1.3f;
+    static constexpr float Key = Scale, Speed = 0.01f;
+    float min = 0.4f * Scale, max = 1.16f * Scale;
     Gpu* gpu = nullptr;
     SDL_GPUTransferBuffer* transfer = nullptr;
     SDL_GPUFence* fence = nullptr;
@@ -799,10 +803,10 @@ public:
         }
         for (int i = 0; i < Taps; i++) blur.fp.set(("_Weights" + std::to_string(i)).c_str(), weights[i], 4);
 
-        // As a falling power of the size, every preset gives a sensible glow; other readings of the
-        // name turn some of them completely white.
+        // Each size is GLARE SUM POW times as strong as the one before, so the largest usually count most. In a video of
+        // shot 0a on a PS3 the glow around Earth fades that slowly.
         float sum = 0;
-        for (int i = 0; i < Levels; i++) sum += share[i] = std::pow(i + 1.0f, -l.glarePower);
+        for (int i = 0; i < Levels; i++) sum += share[i] = std::pow(l.glarePower, float(i));
         for (float& x : share) x /= sum;
     }
 
@@ -875,7 +879,7 @@ public:
         m.set("_Glare", total.texture, smooth);
         if (gamma == 1) { run(cmd, merge, target, SDL_GPU_LOADOP_CLEAR); return; }
         run(cmd, mergeFirst, steps[0].texture, SDL_GPU_LOADOP_CLEAR);   // no longer needed for the glow
-        curve.fp.set("params", { 1 / gamma });
+        curve.fp.set("params", { gamma });   // above 1 is darker, as in a video of shot 0a on a PS3
         curve.set("picture", steps[0].texture, smooth);
         pass = begin(cmd, target, SDL_GPU_LOADOP_CLEAR);
         curve.apply(cmd, pass);
@@ -976,7 +980,7 @@ public:
     {
         if (l == look) return false;
         look = l;
-        specularOld = tableOld = true;
+        specularOld = tableOld = starsOld = true;
         exposure.setLimits(look.minExposure, look.maxExposure);
         bloom.setLook(look);
         if (width) bloom.resize(width, height, exposure);
@@ -1020,7 +1024,10 @@ public:
         moon.init(gpu, "shaders/lib/gaia/Moon", o);
         o.cull = false;
         o.depthTest = false;
-        stars.init(gpu, "shaders/lib/gaia/TiledStars", o);
+        o.writeAlpha = false;   // STARS IN HDR is 0 in every EARTH.mnu: stars do not glow
+        o.vertexShader = "shaders/lib/gaia/TiledStars";
+        stars.init(gpu, "shaders/lib/gaia/TiledStarsCopy", o);
+        starLight.init(gpu, "shaders/lib/gaia/TiledStars", { HdrFormat, SDL_GPU_TEXTUREFORMAT_INVALID, { 0 } });
         tone.init(gpu, "shaders/tone", { HdrFormat });
         bloom.init(gpu, targetFormat);
         PipelineOptions table{ HdrFormat };
@@ -1068,6 +1075,7 @@ public:
         resize(w, h);
         exposure.update(seconds);
         updateExposureTable(cmd);
+        if (starsOld) updateStars(cmd);
         Uint64 start = SDL_GetTicksNS();
         copyPass = SDL_BeginGPUCopyPass(cmd);
         updateAtmosphere(v);
@@ -1121,20 +1129,20 @@ private:
     static constexpr SDL_GPUTextureFormat HdrFormat = SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT;
     Gpu& gpu;
     SDL_GPUTextureFormat depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
-    Pipeline earth, halo, stars, sunDisc, moon, tone, exposureTable;
+    Pipeline earth, halo, stars, starLight, sunDisc, moon, tone, exposureTable;
     Bloom bloom;
     Look look;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;   // of the finished picture
     float tableExposure = 0;                      // that the exposure table was made for
-    bool specularOld = true, tableOld = true;     // the look has changed since these were made
+    bool specularOld = true, tableOld = true, starsOld = true;     // the look has changed since these were made
     SDL_GPUSampler *smooth = nullptr, *repeat = nullptr, *nearest = nullptr, *surface = nullptr;
     SDL_GPUTexture *hdrColour = nullptr, *hdrDepth = nullptr, *toned = nullptr;
     SDL_GPUTexture *expose0 = nullptr, *expose1 = nullptr, *noise = nullptr;
-    SDL_GPUTexture *starTile = nullptr, *disc = nullptr, *moonMap = nullptr, *black = nullptr;
+    SDL_GPUTexture *starTile = nullptr, *litStars = nullptr, *disc = nullptr, *moonMap = nullptr, *black = nullptr;
     SDL_GPUTexture *ground[6], *specular[6], *clouds[6];
     Lookup earthIv, earthIe, spaceIv, specPow;
     SDL_GPUCopyPass* copyPass = nullptr;   // open while the lookups are updated
-    Mesh grid, ring, starFace, square, ball;
+    Mesh grid, ring, starFace, starSquare, square, ball;
     atmosphere::SunDepth sunDepth;
     atmosphere::GroundLight groundLight;
     Vec3 axisX{}, axisY{}, axisZ{};
@@ -1203,7 +1211,37 @@ private:
             idx.insert(idx.end(), { first, first + 1, first + 2, first + 2, first + 1, first + 3 });
         }
         starFace.init(gpu, v, idx);
+        // The whole tile, upright; quarter 2 is the one that is not mirrored.
+        starSquare.init(gpu, { 0, 0, 0, 2, 1, 0, 0, 2, 0, 1, 0, 2, 1, 1, 0, 2 }, { 0, 1, 2, 2, 1, 3 });
         starTile = gpu.loadImage(root + "textures/stars.png", false);
+        litStars = gpu.createTexture(StarTileSize, StarTileSize, HdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        gpu.textures.push_back(litStars);
+    }
+
+    static constexpr int StarTileSize = 1024;
+
+    // Turns the star tile into light, texel by texel. Doing this before the tile is smoothed onto the sky, as Sony's
+    // TiledStarsCopy shader shows, keeps the stars round: the brightness curve is so steep that it would otherwise
+    // squeeze them into thin lines.
+    void updateStars(SDL_GPUCommandBuffer* cmd)
+    {
+        starsOld = false;
+        // Matched to a video of shot 0a on a PS3. What Sony's program did to STARS FACTOR before the shader is not known.
+        const float Scale = 1 / 10.0f;
+        starLight.fp.set("_Brightness", { look.starsFactor * Scale * starBrightness, look.starsPower });
+        starLight.fp.set("_Whiteness", { look.starsWhiteness });
+        starLight.vp.set("_ModelviewProjection", Mat4{ { { 2, 0, 0, -1 }, { 0, -2, 0, 1 }, { 0, 0, 0, 0 }, { 0, 0, 0, 1 } } });
+        starLight.set("_Tex", starTile, nearest);
+        starLight.set("preexpose_ExposeTex1", expose1, repeat);
+        starLight.set("preexpose_ExposeTex0", expose0, repeat);
+        SDL_GPUColorTargetInfo t{};
+        t.texture = litStars;
+        t.load_op = SDL_GPU_LOADOP_CLEAR;
+        t.store_op = SDL_GPU_STOREOP_STORE;
+        SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        starLight.apply(cmd, pass);
+        starSquare.draw(pass);
+        SDL_EndGPURenderPass(pass);
     }
 
     static constexpr float SunRadius = 0.00465f;   // half the sun's width in radians
@@ -1420,6 +1458,28 @@ private:
                 float* a = &space[(y * W + x) * 4];
                 a[0] = l.x; a[1] = l.y; a[2] = l.z; a[3] = 1;
             }
+        // Towards Earth's edge the haze over the ground blends into the haze just outside it, as in Sony's atm_horiz
+        // shader. This makes the bright rim.
+        for (int y = 0; y < H; y++)
+        {
+            float t = std::clamp(((y + 0.5f) / H - (1 - HorizonBleed)) / HorizonBleed, 0.0f, 1.0f);
+            t = t * t * (3 - 2 * t);
+            for (int x = 0; x < W; x++)
+                for (int c = 0; c < 3; c++)
+                {
+                    float& ground = iv[(y * W + x) * 4 + c];
+                    ground += (space[x * 4 + c] - ground) * t;
+                }
+        }
+        // Bright haze is made brighter still, as in Sony's atm_filter shader. That its limit is BLUR BOOST is a guess, but
+        // it brings the rim closer to the video.
+        for (auto* table : { &iv, &space })
+            for (size_t i = 0; i < table->size(); i++)
+                if (i % 4 != 3)
+                {
+                    float& haze = (*table)[i];
+                    haze *= 1 + std::min(1.0f, haze / BlurBoost) * (1 / BlurBoost - 1);
+                }
         for (int x = 0; x < 256; x++)
         {
             float c = 1 / d + (1 - 1 / d) * (x + 0.5f) / 256;
@@ -1507,11 +1567,8 @@ private:
     void drawStars(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const View& v, Mat4 sky)
     {
         sky[2] = { 0, 0, 0, 0 };   // depth is not used
-        stars.fp.set("_Brightness", { look.starsFactor * starBrightness, look.starsPower });
-        stars.fp.set("_Whiteness", { look.starsWhiteness });
-        stars.set("_Tex", starTile, repeat);
-        stars.set("preexpose_ExposeTex1", expose1, repeat);
-        stars.set("preexpose_ExposeTex0", expose0, repeat);
+        stars.set("_CopyTex", litStars, repeat);
+        stars.set("preexpose_Noise", noise, nearest);
         // In this world Earth stands still and the sun goes round, so the stars turn with the sun.
         float c = 1, s = 0, r = std::hypot(v.sun.x, v.sun.y);
         if (r > 1e-6f) { c = v.sun.x / r; s = v.sun.y / r; }
@@ -1630,6 +1687,20 @@ const View SonyViews[10] = {   // earth/camera/views.txt
     { { 2.56622f, -0.91969f, -3.64661f }, { 2.03882f, -0.725666f, -2.81944f }, { 0.394096f, 0.918369f, 0.0358585f }, {} },
 };
 
+// Sony's world has north along +y, and its axes go through the middles of the cube's faces. Checked against a video of
+// shot 0a on a PS3, where every cloud matches.
+Vec3 fromSony(Vec3 a)
+{
+    const float r = std::sqrt(0.5f);
+    return { r * (a.z - a.x), r * (a.z + a.x), a.y };
+}
+
+View fromSony(View v)
+{
+    for (Vec3* a : { &v.eye, &v.center, &v.up, &v.sun }) *a = fromSony(*a);
+    return v;
+}
+
 // One of Sony's camera paths, as written by prepare_camera.ps1
 struct CameraPath
 {
@@ -1702,7 +1773,7 @@ struct CameraPath
             float a = std::atan2(v.eye.x, v.eye.z) + sunAngle * Pi / 180, r = std::hypot(sun.x, sun.z);
             v.sun = { r * std::sin(a), sun.y, r * std::cos(a) };
         }
-        return v;
+        return fromSony(v);
     }
 };
 
@@ -1726,9 +1797,9 @@ struct State
             return v;
         }
         View v;
-        if (sony >= 0) v = SonyViews[sony];
+        if (sony >= 0) v = fromSony(SonyViews[sony]);
         else v = { fromLonLat(lon, lat) * distance, { 0, 0, 0 }, { 0, 0, 1 }, {} };
-        v.sun = sony >= 0 ? normalize({ 0.988368f, 0, 0.152079f }) : fromLonLat(sunLon, sunLat);
+        v.sun = sony >= 0 ? normalize(fromSony(Vec3{ 0.988368f, 0, 0.152079f })) : fromLonLat(sunLon, sunLat);
         v.moon = moonPosition(v.sun, moon);
         return v;
     }
@@ -1797,6 +1868,7 @@ int run(int argc, char** argv)
     State state;
     std::string screenshot, driver;
     bool debug = false, glow = true, fullscreen = false;
+    int w = 1280, h = 720;
     float starBrightness = 1, exposure = 0, moonSize = 1;
     root = std::string(SDL_GetBasePath()) + "data/";
     for (int i = 1; i < argc; i++)
@@ -1824,6 +1896,12 @@ int run(int argc, char** argv)
         else if (a == "--main-look") state.shotLooks = false;   // instead of the look of each shot
         else if (a == "--time") state.time = std::stof(next());   // where to start on the path, after the options above
         else if (a == "--screenshot") screenshot = next();
+        else if (a == "--size")                       // of the screenshot, for example 1920x1080
+        {
+            char x = 0;
+            std::istringstream size(next());
+            if (!(size >> w >> x >> h) || x != 'x' || w < 64 || h < 64 || w > 8192 || h > 8192) throw std::runtime_error("bad size");
+        }
         else if (a == "--stars") starBrightness = std::stof(next());
         else if (a == "--no-bloom") glow = false;
         else if (a == "--fullscreen") fullscreen = true;
@@ -1846,7 +1924,6 @@ int run(int argc, char** argv)
 
     if (!screenshot.empty())
     {
-        const int w = 1280, h = 720;
         const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
         scene.init(format);
         gpu.textures.push_back(gpu.createTexture(w, h, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));

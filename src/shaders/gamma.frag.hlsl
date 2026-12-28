@@ -4,7 +4,7 @@
 
 cbuffer FragmentParams : register(b0, space3)
 {
-    float4 params;   // 1 / gamma
+    float4 params;   // gamma
 };
 
 float4 main([[vk::location(0)]] float2 uv : TEXCOORD0) : SV_Target0

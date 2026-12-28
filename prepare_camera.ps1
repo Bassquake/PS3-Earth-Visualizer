@@ -16,7 +16,7 @@ function Get-Setting($File, $Name) {
 }
 
 # Name in the path file = menu and setting. These are all the look settings that differ between the presets, except
-# DITHER, and EXPOSURE in HDR.mnu, which automatic exposure replaces.
+# DITHER, GAMMA in INTERACT.mnu, which does not seem to change the picture, and EXPOSURE in HDR.mnu, which automatic exposure replaces.
 $look = [ordered]@{
     white_level = 'HDR', 'WHITE LEVEL'; glare_level = 'HDR', 'GLARE LEVEL'; glare_threshold = 'HDR', 'GLARE THRESH'
     glare_power = 'HDR', 'GLARE SUM POW'; glare_size = 'HDR', 'TEX SIZE'
@@ -26,7 +26,10 @@ $look = [ordered]@{
     land_albedo = 'EARTH', 'LAND ALBEDO'; land_power = 'EARTH', 'LAND POW'; sea_albedo = 'EARTH', 'SEA ALBEDO'; sea_power = 'EARTH', 'SEA POW'
     stars_factor = 'EARTH', 'STARS FACTOR'; stars_power = 'EARTH', 'STARS POWSCALE'; stars_whiteness = 'EARTH', 'STARS WHITENESS'
     sunrise_u = 'SUN', 'ASAHI U'; sunrise_v = 'SUN', 'ASAHI V'; sunrise_start = 'SUN', 'ASAHI START'; sunrise_end = 'SUN', 'ASAHI END'
-    gamma = 'INTERACT', 'GAMMA'
+    # CLOUDS.mnu is the same in every preset, but this one differs, and videos from a PS3 match it.
+    cloud_brightness = 'CLOUDS_4M', 'BRIGHTNESS'; cloud_blend = 'CLOUDS_4M', 'BLEND'
+    cloud_parallax = 'CLOUDS_4M', 'PARALLAX'; cloud_parallax_near = 'CLOUDS_4M', 'PARALLAX NE'; cloud_parallax_bias = 'CLOUDS_4M', 'PARALLAX BIAS'
+    cloud_shadow = 'CLOUDS_4M', 'SHADOW BIAS'; cloud_shadow_near = 'CLOUDS_4M', 'SHADOW BIAS NE'
 }
 
 function Save-Path($Menus, $From, $To, $SunY, $SunZ, $Speed, $Follow) {

@@ -12,5 +12,6 @@ float4 main([[vk::location(0)]] float2 uv : TEXCOORD0) : SV_Target0
     float4 pixel = hdr.Sample(hdr_sampler, uv);
     float3 c = max(pixel.rgb, 0.0) * params.x;
     c = c * (1.0 + c / (params.y * params.y)) / (1.0 + c);
-    return float4(c, saturate(pixel.a));   // alpha is the strength of the glow
+    c = max(c - 0.02, 0.0);   // the darkest parts are a little darker than this curve in a video from a PS3
+    return float4(c, max(pixel.a, 0.0));   // alpha is the strength of the glow, and can be above 1
 }

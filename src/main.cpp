@@ -149,15 +149,13 @@ struct SunDepth
     Vec3 transmittance(Vec3 p, Vec3 sun, Vec3 beta) const
     {
         float r = length(p), mu = dot(p, sun) / r;
-        float horizon = -std::sqrt(std::max(0.0f, 1 - 1 / (r * r)));
-        // The sun is half a degree wide, so it sets gradually.
-        float visible = std::clamp((mu - horizon) / 0.0093f + 0.5f, 0.0f, 1.0f);
-        if (visible <= 0) return { 0, 0, 0 };
         float y = std::clamp((r - 1) / (Top - 1), 0.0f, 1.0f) * (Heights - 1), x = std::clamp((mu - LowestCosine) / (1 - LowestCosine), 0.0f, 1.0f) * (Angles - 1);
         int y0 = std::min(int(y), Heights - 2), x0 = std::min(int(x), Angles - 2);
         float fy = y - y0, fx = x - x0;
         auto at = [&](int yy, int xx) { return table[yy * Angles + xx]; };
         float depth = (at(y0, x0) * (1 - fx) + at(y0, x0 + 1) * fx) * (1 - fy) + (at(y0 + 1, x0) * (1 - fx) + at(y0 + 1, x0 + 1) * fx) * fy;
+        // Red reaches 1 in Sony's table where Earth is in the way, which is a little below the horizon.
+        float visible = std::clamp((0.999f - depth * beta.x) / 0.02f, 0.0f, 1.0f);
         return exp(beta * -depth) * visible;
     }
 };
@@ -204,7 +202,8 @@ struct GroundLight
     }
 };
 
-// Light scattered towards the eye along the segment from a (near) to b (far).
+// Light scattered towards the eye along the segment from a (near) to b (far). Dust that scatters all colours alike, and
+// nearly straight on, is not in Sony's files. It is matched to a video of shot 1 on a PS3, where the sun is behind Earth.
 Vec3 inScatter(const SunDepth& sunDepth, Vec3 a, Vec3 b, Vec3 sun)
 {
     const int Steps = 16;
@@ -217,7 +216,8 @@ Vec3 inScatter(const SunDepth& sunDepth, Vec3 a, Vec3 b, Vec3 sun)
         sum = sum + exp(beta * -(depth + rho / 2)) * sunDepth.transmittance(p, sun, beta) * rho;
         depth += rho;
     }
-    return sum * beta * SunColour * (SunIntensity * 3 / (16 * Pi) * (1 + c * c));
+    const float dust = 0.15f * beta.x * std::pow(std::max(c, 0.0f), 50.0f);
+    return sum * (beta + Vec3{ dust, dust, dust }) * SunColour * (SunIntensity * 3 / (16 * Pi) * (1 + c * c));
 }
 }
 
@@ -625,7 +625,10 @@ struct Look
     float landAlbedo = 0.036f, landPower = 20, seaAlbedo = 0.0580002f, seaPower = 10;
     float starsFactor = 0.000194f, starsPower = 2.1493f, starsWhiteness = 0.217f;
     float sunriseU = 10.4f, sunriseV = 0.2f, sunriseStart = -4, sunriseEnd = 3.5f;
-    float gamma = 1;
+    float cloudBrightness = 0.305f, cloudBlend = 0.352999f;
+    // Clouds look raised by the parallax, and throw a shadow. Both have a value for near and one for far away.
+    float cloudParallax = 0.149992f, cloudParallaxNear = 0.6f, cloudParallaxBias = 0;
+    float cloudShadow = 0.81f, cloudShadowNear = 3.75f;
 
     // The names used by prepare_camera.ps1, which also tells where each comes from
     static const std::vector<std::pair<const char*, float Look::*>>& names()
@@ -638,7 +641,11 @@ struct Look
             { "land_albedo", &Look::landAlbedo }, { "land_power", &Look::landPower }, { "sea_albedo", &Look::seaAlbedo },
             { "sea_power", &Look::seaPower }, { "stars_factor", &Look::starsFactor }, { "stars_power", &Look::starsPower },
             { "stars_whiteness", &Look::starsWhiteness }, { "sunrise_u", &Look::sunriseU }, { "sunrise_v", &Look::sunriseV },
-            { "sunrise_start", &Look::sunriseStart }, { "sunrise_end", &Look::sunriseEnd }, { "gamma", &Look::gamma } };
+            { "sunrise_start", &Look::sunriseStart }, { "sunrise_end", &Look::sunriseEnd },
+            { "cloud_brightness", &Look::cloudBrightness }, { "cloud_blend", &Look::cloudBlend },
+            { "cloud_parallax", &Look::cloudParallax }, { "cloud_parallax_near", &Look::cloudParallaxNear },
+            { "cloud_parallax_bias", &Look::cloudParallaxBias }, { "cloud_shadow", &Look::cloudShadow },
+            { "cloud_shadow_near", &Look::cloudShadowNear } };
         return all;
     }
 
@@ -656,7 +663,8 @@ struct Look
 };
 // Automatic exposure with the settings in SimpleAutoExp.mnu. Sony's GlareSourcePre shader writes the brightness of
 // the scene, with tone mapping undone, to alpha; a small copy of that picture is read back and averaged here.
-// How the PS3 program turned the average into an exposure is not known: key / average is the usual way.
+// How the PS3 program turned that into an exposure is not known: key / average is the usual way. A cubic mean, in which
+// bright areas count more, fits videos of shots 1a and 4b on a PS3 better than a plain one.
 class AutoExposure
 {
 public:
@@ -670,7 +678,7 @@ public:
 
     void setLimits(float low, float high)
     {
-        min = low * Scale; max = high * Scale;
+        min = low; max = std::max(low, high);   // shots 6 and 6a have a maximum below the minimum, and look like the minimum in a video
         target = std::min(std::max(target, min), max);
         if (!fixed) value = std::min(std::max(value, min), max);
     }
@@ -699,10 +707,9 @@ public:
             fence = nullptr;
             const Uint16* pixels = static_cast<const Uint16*>(check(SDL_MapGPUTransferBuffer(gpu->device, transfer, false)));
             double sum = 0;
-            for (int i = 0; i < width * height; i++) sum += fromHalf(pixels[i * 4 + 3]);
+            for (int i = 0; i < width * height; i++) sum += std::pow(std::max(fromHalf(pixels[i * 4 + 3]), 0.0f), 3.0f);
             SDL_UnmapGPUTransferBuffer(gpu->device, transfer);
-            average = float(sum / (width * height));
-            // Some presets have a maximum below the minimum, so the maximum has the last word.
+            average = float(std::cbrt(sum / (width * height)));
             target = std::min(std::max(Key / std::max(average, 1e-4f), min), max);
             if (!settled && !fixed) value = target;
             settled = true;
@@ -735,10 +742,9 @@ public:
     }
 
 private:
-    // With this the brightness of shots 0a and 8 matches videos of them on a PS3. Why Sony's own numbers come out darker is not known.
-    static constexpr float Scale = 1.35f;
-    static constexpr float Key = Scale, Speed = 0.01f;
-    float min = 0.4f * Scale, max = 1.16f * Scale;
+    // Key is matched to the same videos (KEY VALUE is 1, for an average that is not known). Only the brightest shots depend on it.
+    static constexpr float Key = 0.76f, Speed = 0.01f;
+    float min = 0.4f, max = 1.16f;
     Gpu* gpu = nullptr;
     SDL_GPUTransferBuffer* transfer = nullptr;
     SDL_GPUFence* fence = nullptr;
@@ -770,17 +776,12 @@ public:
         o.colour = targetFormat;
         o.writeAlpha = false;
         merge.init(g, Shaders + "ToneMerge", o);
-        PipelineOptions last{ targetFormat };
-        last.vertexShader = "shaders/tone";
-        curve.init(g, "shaders/gamma", last);
-        o.colour = Format;
-        mergeFirst.init(g, Shaders + "ToneMerge", o);
         smooth = g.createSampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
         // Position, then texture coordinates with v = 0 at the top
         quad.init(g, { -1, -1, 0, 1,  0, 1, 0, 0,   1, -1, 0, 1,  1, 1, 0, 0,   -1, 1, 0, 1,  0, 0, 0, 0,   1, 1, 0, 1,  1, 0, 0, 0 },
                   { 0, 1, 2, 2, 1, 3 });
         const Mat4 identity{ { { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } } };
-        for (Pipeline* p : { &bright, &shrink, &blur, &add, &merge, &mergeFirst }) p->vp.set("_ModelviewProjection", identity);
+        for (Pipeline* p : { &bright, &shrink, &blur, &add, &merge }) p->vp.set("_ModelviewProjection", identity);
         setLook({});
     }
 
@@ -789,7 +790,6 @@ public:
     {
         size = 1 << int(l.glareSize);
         level = l.glareLevel;
-        gamma = l.gamma;
         bright.fp.set("_WhiteSqrRcp", { 1 / (l.whiteLevel * l.whiteLevel) });
         const float radius[3] = { l.glareRed, l.glareGreen, l.glareBlue };        float weights[Taps][4] = {};
         for (int c = 0; c < 3; c++)
@@ -875,18 +875,10 @@ public:
         }
         SDL_EndGPURenderPass(pass);
 
-        Pipeline& m = gamma == 1 ? merge : mergeFirst;
-        m.fp.set("_GlareWeight", { level });
-        m.set("_Screen", picture, smooth);
-        m.set("_Glare", total.texture, smooth);
-        if (gamma == 1) { run(cmd, merge, target, SDL_GPU_LOADOP_CLEAR); return; }
-        run(cmd, mergeFirst, steps[0].texture, SDL_GPU_LOADOP_CLEAR);   // no longer needed for the glow
-        curve.fp.set("params", { gamma });   // above 1 is darker, as in a video of shot 0a on a PS3
-        curve.set("picture", steps[0].texture, smooth);
-        pass = begin(cmd, target, SDL_GPU_LOADOP_CLEAR);
-        curve.apply(cmd, pass);
-        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
-        SDL_EndGPURenderPass(pass);
+        merge.fp.set("_GlareWeight", { level });
+        merge.set("_Screen", picture, smooth);
+        merge.set("_Glare", total.texture, smooth);
+        run(cmd, merge, target, SDL_GPU_LOADOP_CLEAR);
     }
 
 private:
@@ -903,10 +895,10 @@ private:
     static constexpr int Levels = 8, Taps = 8;                           // TEX MAX MIP
     int size = 256;
     int meterLevel = 0;                                                  // the one 32 pixels wide
-    float level = 1, gamma = 1;
+    float level = 1;
     const std::string Shaders = "shaders/lib/glutils/";
     Gpu* gpu = nullptr;
-    Pipeline bright, shrink, blur, add, merge, mergeFirst, curve;
+    Pipeline bright, shrink, blur, add, merge;
     SDL_GPUSampler* smooth = nullptr;
     Mesh quad;
     float share[Levels] = {};   // of each size in the glow
@@ -990,6 +982,8 @@ public:
     float moonSize = 1;          // 1 is its true size
     bool glow = true;
     AutoExposure exposure;
+    // Light left in a fade to black. The exposure is measured after it, so a new shot starts bright and settles, as on a PS3.
+    float fade = 1;
 
     explicit Scene(Gpu& g) : gpu(g) {}
 
@@ -1126,8 +1120,9 @@ public:
         drawSun(cmd, pass, v, sky);
         SDL_EndGPURenderPass(pass);
 
-        toneMap(cmd);
-        if (placeMoon(v, sky))
+        const bool withMoon = placeMoon(v, sky);
+        toneMap(cmd, withMoon ? 1 : fade);
+        if (withMoon)
         {
             // Sony's moon shader reads the tone-mapped picture behind it, so it needs a pass of its own.
             colour.load_op = SDL_GPU_LOADOP_LOAD;
@@ -1138,7 +1133,7 @@ public:
             moon.apply(cmd, pass);
             ball.draw(pass);
             SDL_EndGPURenderPass(pass);
-            toneMap(cmd);
+            toneMap(cmd, fade);
         }
         bloom.draw(cmd, toned, target, glow, exposure);           // after tone mapping, as TONEBEFORE in HDR.mnu says
     }
@@ -1262,20 +1257,20 @@ private:
         SDL_EndGPURenderPass(pass);
     }
 
-    static constexpr float SunRadius = Pi / 360;   // SOLID ANGLE in SUN.mnu, taken as a width of 1 degree. The real sun is half that.
+    static constexpr float SunRadius = 0.75f * Pi / 360;   // so 0.75 degrees wide, matched to videos of shots 1 and 8 on a PS3. The real sun is 0.5.
 
     void makeSun()
     {
         square.init(gpu, { -1, -1, 0, 1, 1, -1, 0, 1, -1, 1, 0, 1, 1, 1, 0, 1 }, { 0, 1, 2, 2, 1, 3 });
         black = floatTexture(1, 1, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, { 0, 0, 0, 1 });
 
-        // Sony's disc, times BRIGHTNESS in SUN.mnu
+        // Sony's disc, times BRIGHTNESS in SUN.mnu, and a factor that makes the glow in shot 8 as strong as in a video from a PS3
         SDL_Surface* image = loadSurface(root + "textures/sun_disc.png");
         std::vector<float> t(image->w * image->h * 4, 1.0f);
         const Uint8* pixels = static_cast<const Uint8*>(image->pixels);
         for (int y = 0; y < image->h; y++)
             for (int x = 0; x < image->w; x++)
-                for (int c = 0; c < 3; c++) t[(y * image->w + x) * 4 + c] = pixels[y * image->pitch + x * 4 + c] / 255.0f * 3.4f;
+                for (int c = 0; c < 3; c++) t[(y * image->w + x) * 4 + c] = pixels[y * image->pitch + x * 4 + c] / 255.0f * 3.4f * 2.7f;
         disc = floatTexture(image->w, image->h, SDL_GPU_TEXTUREFORMAT_R16G16B16A16_FLOAT, t, true);
         SDL_DestroySurface(image);
     }
@@ -1379,7 +1374,7 @@ private:
             {
                 float sea = float(y) / (H - 1), c = float(x) / (W - 1);
                 float albedo = look.landAlbedo + (look.seaAlbedo - look.landAlbedo) * sea, power = look.landPower + (look.seaPower - look.landPower) * sea;
-                t[(y * W + x) * 4] = albedo * std::pow(c, power);
+                t[(y * W + x) * 4] = albedo * std::pow(c, power);   // in a video of shot 4 on a PS3 the reflection is exactly this strong
             }
         specPow.update(gpu, copyPass, W, H, t);
         specularOld = false;
@@ -1456,6 +1451,10 @@ private:
         };
         auto entry = [&](Vec3 dir) { return v.eye + dir * std::max(0.0f, hit(v.eye, dir, Top, false)); };
 
+        // 1 while the sun is at or behind Earth's edge, and 0 once it is 4 degrees clear of it
+        const float sunAbove = (std::acos(std::clamp(-dot(axisZ, v.sun), -1.0f, 1.0f)) - std::asin(1 / d)) * 180 / Pi;
+        const float sunset = std::clamp(1 - sunAbove / 4, 0.0f, 1.0f);
+
         const int W = 64, H = 32;
         std::vector<float> iv(W * H * 4), space(W * H * 4), ie(256 * 4);
         for (int y = 0; y < H; y++)
@@ -1468,16 +1467,19 @@ private:
                 float* o = &iv[(y * W + x) * 4];
                 o[0] = light.x; o[1] = light.y; o[2] = light.z; o[3] = groundLight.encode(dot(p, v.sun));
 
-                // Halo: the ray that just touches a sphere of radius r
-                float r = 1 + (Top - 1) * t;
+                // Halo: the ray that just touches a sphere of radius r. The 0.75 is matched to a video of shot 1 on a PS3.
+                float r = 1 + (Top - 1) * t * 0.75f;
                 Vec3 q = position(std::acos(std::min(1.0f, r / d)), phi) * r;
                 Vec3 dir2 = normalize(q - v.eye);
                 Vec3 l = inScatter(sunDepth, entry(dir2), v.eye + dir2 * hit(v.eye, dir2, Top, true), v.sun);
+                // At sunset, with the sun behind it, the halo is cream, not blue, in the same video.
+                float behind = sunset * std::pow(std::max(dot(dir2, v.sun), 0.0f), 8.0f);
+                l = l * Vec3{ 1 - 0.1f * behind, 1 - 0.08f * behind, 1 - 0.26f * behind };
                 float* a = &space[(y * W + x) * 4];
                 a[0] = l.x; a[1] = l.y; a[2] = l.z; a[3] = 1;
             }
         // Towards Earth's edge the haze over the ground blends into the haze just outside it, as in Sony's atm_horiz
-        // shader. This makes the bright rim.
+        // shader. This makes the bright rim. A little light from higher up makes the orange haze golden, as in the video.
         for (int y = 0; y < H; y++)
         {
             float t = std::clamp(((y + 0.5f) / H - (1 - HorizonBleed)) / HorizonBleed, 0.0f, 1.0f);
@@ -1486,9 +1488,34 @@ private:
                 for (int c = 0; c < 3; c++)
                 {
                     float& ground = iv[(y * W + x) * 4 + c];
-                    ground += (space[x * 4 + c] - ground) * t;
+                    float edge = space[x * 4 + c] * 0.82f + space[(W + x) * 4 + c] * 0.18f;
+                    ground += (edge - ground) * t;
                 }
         }
+        // Sony's atm_filter shader smooths the tables. How much is not known; this is matched to a video of shot 1 on a PS3.
+        // It mixes the orange haze near the ground with the blue above it.
+        auto smoothen = [&](std::vector<float>& table, float width)
+        {
+            const std::vector<float> old = table;
+            for (int y = 0; y < H; y++)
+            {
+                float weights[H], sum = 0;
+                for (int k = 0; k < H; k++)
+                {
+                    float e = (k - y) / (H * width);
+                    sum += weights[k] = std::exp(-0.5f * e * e);
+                }
+                for (int x = 0; x < W; x++)
+                    for (int c = 0; c < 3; c++)
+                    {
+                        float value = 0;
+                        for (int k = 0; k < H; k++) value += weights[k] * old[(k * W + x) * 4 + c];
+                        table[(y * W + x) * 4 + c] = value / sum;
+                    }
+            }
+        };
+        smoothen(iv, 0.03f);
+        smoothen(space, 0.06f);
         // Bright haze is made brighter still, as in Sony's atm_filter shader. That its limit is BLUR BOOST is a guess, but
         // it brings the rim closer to the video.
         for (auto* table : { &iv, &space })
@@ -1536,8 +1563,11 @@ private:
         earth.fp.set("_EarthStuff", stuff);
         earth.fp.set("_Attn", { look.groundBrightness, look.hazeSky });
         earth.fp.set("_SunDirection", { v.sun.x, v.sun.y, v.sun.z, 0 });
-        earth.fp.set("_CloudParams", { 0.149992f, 0, 0.352999f, 0.305f });   // PARALLAX, BIAS, BLEND, BRIGHTNESS
-        earth.fp.set("_CloudShadowAndStretch", { 0.81f, 1, 0, 0 });      // SHADOW BIAS, SHADOW STREN
+        const float far = std::clamp((length(v.eye) - 2.1f) / (6.1f - 2.1f), 0.0f, 1.0f);   // NEAR ALT, FAR ALT
+        const float parallax = look.cloudParallaxNear + (look.cloudParallax - look.cloudParallaxNear) * far;
+        const float shadow = look.cloudShadowNear + (look.cloudShadow - look.cloudShadowNear) * far;
+        earth.fp.set("_CloudParams", { parallax, look.cloudParallaxBias, look.cloudBlend, look.cloudBrightness });
+        earth.fp.set("_CloudShadowAndStretch", { shadow, 1, 0, 0 });     // SHADOW STREN
 
         earth.set("_AtmEarthIv", earthIv.texture, smooth);
         earth.set("_AtmEarthIeCst", earthIe.texture, smooth);
@@ -1574,7 +1604,8 @@ private:
         halo.fp.set("_Params", { 0, 0, 1, 0.608f });                     // BLACK FADE
         halo.fp.set("_AtmFactor", { look.hazeSky });
         halo.fp.set("_AsahiIndicator", { std::clamp((sunAngle - earthAngle) * 180 / Pi, look.sunriseStart, look.sunriseEnd) });
-        halo.fp.set("_Asahi", { look.sunriseU, look.sunriseV, look.sunriseStart, look.sunriseEnd });
+        // The 0.6 makes the sunrise glow reach further round Earth's edge, as in a video of shot 1 on a PS3.
+        halo.fp.set("_Asahi", { look.sunriseU * 0.6f, look.sunriseV, look.sunriseStart, look.sunriseEnd });
         halo.set("_AtmSpaceIv", spaceIv.texture, smooth);
         halo.set("preexpose_ExposeTex1", expose1, repeat);
         halo.set("preexpose_ExposeTex0", expose0, repeat);
@@ -1612,14 +1643,14 @@ private:
     }
 
     // Turns the scene into a picture with colours from 0 to 1.
-    void toneMap(SDL_GPUCommandBuffer* cmd)
+    void toneMap(SDL_GPUCommandBuffer* cmd, float light)
     {
         SDL_GPUColorTargetInfo screen{};
         screen.texture = toned;
         screen.load_op = SDL_GPU_LOADOP_DONT_CARE;
         screen.store_op = SDL_GPU_STOREOP_STORE;
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &screen, 1, nullptr);
-        tone.fp.set("params", { exposure.value, look.whiteLevel });
+        tone.fp.set("params", { exposure.value * light, look.whiteLevel });
         tone.set("hdr", hdrColour, nearest);
         tone.apply(cmd, pass);
         SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
@@ -1838,6 +1869,10 @@ struct State
     bool shotLooks = true;   // or the main look for everything
     Look look() const { return mode != Free && shotLooks ? path.look : Look{}; }
 
+    // Between shots of the show the picture is black. In videos from a PS3 a shot is black for about the first and last
+    // second of its path, and fades in or out in the second next to that. Shots that play slowly fade slowly.
+    float fade() const { return mode == Show ? std::clamp(std::min(time, path.length() - time) - 1, 0.0f, 1.0f) : 1; }
+
     void showView(int view) { mode = Free; sony = view; }   // -1 for the free camera
 
     // Moves everything on. Returns true when the picture cuts to a new place.
@@ -2010,6 +2045,7 @@ int run(int argc, char** argv)
         float dt = std::min(0.1f, (now - last) * 1e-9f);
         last = now;
         if (state.advance(dt)) cut = true;
+        scene.fade = state.fade();
 
         if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
         if (scene.setLook(state.look())) cut = true;

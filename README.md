@@ -73,3 +73,8 @@ To start with the show, run `globe --show`. The other options are listed in `run
 
 Tested on Windows x64 and Linux x64. Linux arm64 has only been run under emulation, and Windows arm64 builds but has not
 been run. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments in the source say which.
+
+## License
+
+The code in this repository is under the [MIT License](LICENSE). That does not cover Sony's files: `earth.qrc` and
+everything the scripts make from it, including built packages that contain them, remain Sony's.

@@ -4,7 +4,18 @@ A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and ar
 converted for Vulkan and Direct3D 12, and Sony's camera paths and settings.
 
 This is an unofficial project and is not connected with Sony. Sony's files are not included: you need your own copy of
-`earth.qrc` from a PS3.
+`earth.qrc` from a PS3. In an unpacked firmware it is in `dev_flash\vsh\resource\qgl`.
+
+## Use a release
+
+1. Download the Windows zip from the Releases page and unpack it into a folder of your own.
+2. Copy your `earth.qrc` into that folder, next to `ps3-earth-visualizer.exe`.
+3. Start `ps3-earth-visualizer.exe`. The first time, it makes the files it needs from `earth.qrc`, which takes a few seconds.
+
+The program is not signed, so Windows may say that it protected your PC: click **More info**, then **Run anyway**.
+
+On Linux the files cannot be prepared yet. Do the steps above on a Windows PC, then copy the `data` folder it made over
+the one in the Linux package.
 
 ## Build on Windows
 
@@ -38,7 +49,8 @@ The first line allows scripts in this PowerShell window only.
 .\build.ps1
 ```
 
-The program is `build\windows-x64\bin\ps3-earth-visualizer.exe`. Add `-Arch arm64` to build for arm64, and `-Package` to make a zip.
+The program is `build\windows-x64\bin\ps3-earth-visualizer.exe`. Add `-Arch arm64` to build for arm64, and `-Package` to make a
+zip to share. The zip leaves out everything made from `earth.qrc`; `build\windows-x64\bin` has it all, so do not share that.
 
 ## Build on Linux
 
@@ -52,7 +64,8 @@ cmake --preset linux
 cmake --build --preset linux
 ```
 
-The program is `build/linux/bin/ps3-earth-visualizer`. It needs a Vulkan driver. `cpack --preset linux` makes a tar.gz.
+The program is `build/linux/bin/ps3-earth-visualizer`. It needs a Vulkan driver. `cpack --preset linux` makes a tar.gz,
+without the files made from `earth.qrc`.
 
 ## Controls
 
@@ -79,4 +92,4 @@ been run. Some details are guesses, because Sony's program itself is not in `ear
 ## License
 
 The code in this repository is under the [MIT License](LICENSE). That does not cover Sony's files: `earth.qrc` and
-everything the scripts make from it, including built packages that contain them, remain Sony's.
+everything the scripts make from it, including the `data` folder after setup, remain Sony's.

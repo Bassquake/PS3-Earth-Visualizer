@@ -28,8 +28,30 @@ if ($magic -eq 'QRCC') {
     $out = New-Object IO.MemoryStream
     $z.CopyTo($out)
     $z.Dispose()
+    $packed = $b
     $script:b = $out.ToArray()
     if ($b.Length -ne $size) { throw "Decompressed to $($b.Length) bytes, expected $size" }
+    # DeflateStream does not check the Adler-32 checksum at the end of the zlib stream, so damage would go unnoticed.
+    Add-Type -TypeDefinition @"
+public static class Zlib
+{
+    static uint Adler32(byte[] data)
+    {
+        uint a = 1, b = 0;
+        foreach (byte x in data) { a = (a + x) % 65521; b = (b + a) % 65521; }
+        return b << 16 | a;
+    }
+    // True if the checksum is among the last bytes of the file, which may be padded.
+    public static bool Check(byte[] data, byte[] packed)
+    {
+        uint sum = Adler32(data);
+        for (int i = packed.Length - 4; i >= 0 && i >= packed.Length - 20; i--)
+            if (((uint)packed[i] << 24 | (uint)packed[i + 1] << 16 | (uint)packed[i + 2] << 8 | packed[i + 3]) == sum) return true;
+        return false;
+    }
+}
+"@
+    if (-not [Zlib]::Check($b, $packed)) { throw 'The checksum is wrong' }
     $magic = [Text.Encoding]::ASCII.GetString($b, 0, 4)
 }
 if ($magic -ne 'QRCF') { throw "Not a QRC file (magic '$magic')" }

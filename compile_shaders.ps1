@@ -2,7 +2,10 @@
 param([string[]]$Dir = @((Join-Path $PSScriptRoot 'shaders'), (Join-Path $PSScriptRoot 'src\shaders')))
 $ErrorActionPreference = 'Stop'
 $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
-$dxc = (Get-ChildItem (Join-Path $PSScriptRoot "toolchain\dxc-*\bin\$arch\dxc.exe") | Select-Object -Last 1).FullName
+# The compiler for this processor if there is one. A release package has only one, and arm64 can also run the x64 one.
+$dxc = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'toolchain') -Directory -Filter 'dxc-*' -ErrorAction SilentlyContinue |
+    ForEach-Object { foreach ($a in 'x64', $arch) { Join-Path $_.FullName "bin\$a\dxc.exe" } } |
+    Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Last 1
 if (-not $dxc) { throw 'dxc.exe was not found under toolchain' }
 
 $work = {

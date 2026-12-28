@@ -1925,9 +1925,94 @@ void saveScreenshot(Gpu& gpu, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* texture
     SDL_UnmapGPUTransferBuffer(gpu.device, transfer);
 }
 
+// The program comes without Sony's files. The first time it runs, setup/setup.ps1 makes them from the user's own earth.qrc,
+// which takes a moment, so a small window shows how far it is. Returns false if the user closes that window.
+bool prepareData(bool showWindow)
+{
+    auto exists = [](const std::string& path) { return SDL_GetPathInfo(path.c_str(), nullptr); };
+    if (exists(root + "camera/main.path")) return true;   // setup.ps1 copies this one last
+
+    const std::string base = SDL_GetBasePath();
+#ifdef _WIN32
+    if (!exists(base + "setup/setup.ps1")) throw std::runtime_error("The setup folder is missing. Unpack the whole zip into one folder and start the program there.");
+    if (!exists(base + "earth.qrc"))
+        throw std::runtime_error("This program needs the file earth.qrc from your own PS3 firmware.\n\nCopy it into this folder, then start the program again:\n" + base +
+                                 "\n\nIn an unpacked firmware it is in dev_flash\\vsh\\resource\\qgl.");
+
+    const char* windows = SDL_getenv("SystemRoot");
+    const std::string shell = std::string(windows ? windows : "C:\\Windows") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+    const std::string script = base + "setup\\setup.ps1", qrc = base + "earth.qrc", data = root.substr(0, root.size() - 1);
+    const char* args[] = { shell.c_str(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.c_str(),
+                           "-Qrc", qrc.c_str(), "-Data", data.c_str(), nullptr };
+    SDL_Environment* environment = check(SDL_CreateEnvironment(true));
+    SDL_UnsetEnvironmentVariable(environment, "PSModulePath");   // a newer PowerShell sets it to modules that this one cannot use
+    SDL_PropertiesID options = SDL_CreateProperties();
+    SDL_SetPointerProperty(options, SDL_PROP_PROCESS_CREATE_ARGS_POINTER, args);
+    SDL_SetPointerProperty(options, SDL_PROP_PROCESS_CREATE_ENVIRONMENT_POINTER, environment);
+    SDL_SetNumberProperty(options, SDL_PROP_PROCESS_CREATE_STDOUT_NUMBER, SDL_PROCESS_STDIO_APP);
+    SDL_SetBooleanProperty(options, SDL_PROP_PROCESS_CREATE_STDERR_TO_STDOUT_BOOLEAN, true);
+    SDL_Process* process = SDL_CreateProcessWithProperties(options);
+    const std::string startError = process ? "" : SDL_GetError();
+    SDL_DestroyProperties(options);
+    SDL_DestroyEnvironment(environment);
+    if (!process) throw std::runtime_error("Cannot start PowerShell to prepare the files: " + startError);
+
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    if (showWindow && !SDL_CreateWindowAndRenderer(AppName, 720, 200, 0, &window, &renderer)) SDL_Log("no setup window: %s", SDL_GetError());
+
+    std::string text, step = "starting", error, last;
+    int code = 0;
+    bool closed = false;
+    for (bool running = true; running;)
+    {
+        running = !SDL_WaitProcess(process, false, &code);   // before reading, so that the last lines are read too
+        char part[1024];
+        while (size_t n = SDL_ReadIO(SDL_GetProcessOutput(process), part, sizeof part)) text.append(part, n);
+        for (size_t end; (end = text.find('\n')) != std::string::npos; text.erase(0, end + 1))
+        {
+            std::string line = text.substr(0, end);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.rfind("STEP ", 0) == 0) step = line.substr(5);
+            else if (line.rfind("ERROR ", 0) == 0) error = line.substr(6);
+            else if (!line.empty()) last = line;
+        }
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) closed = true;
+        if (closed) { SDL_KillProcess(process, true); break; }
+        if (renderer)
+        {
+            SDL_SetRenderDrawColor(renderer, 8, 12, 24, 255);
+            SDL_RenderClear(renderer);
+            SDL_SetRenderDrawColor(renderer, 220, 230, 245, 255);
+            SDL_SetRenderScale(renderer, 2, 2);
+            SDL_RenderDebugText(renderer, 16, 20, "Preparing the files from your earth.qrc.");
+            SDL_RenderDebugText(renderer, 16, 34, "This is only needed the first time.");
+            SDL_RenderDebugText(renderer, 16, 62, ("Step " + step + std::string(SDL_GetTicks() / 500 % 4, '.')).c_str());
+            SDL_RenderPresent(renderer);
+        }
+        SDL_Delay(30);
+    }
+    SDL_DestroyProcess(process);
+    if (renderer) SDL_DestroyRenderer(renderer);
+    if (window) SDL_DestroyWindow(window);
+    if (closed) return false;
+    if (code != 0 || !exists(root + "camera/main.path"))
+        throw std::runtime_error("The files could not be prepared.\n\n" + (!error.empty() ? error : !last.empty() ? last : "PowerShell stopped without a message."));
+    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+    return true;
+#else
+    (void)showWindow;
+    throw std::runtime_error("The files from the PS3 are missing. They can only be prepared on Windows for now: start the Windows version there once with your own earth.qrc, "
+                             "then copy its data folder into this folder:\n" + base);
+#endif
+}
+
 int run(int argc, char** argv)
 {
     State state;
+    State::Mode start = State::Free;   // what to play first, and from which shot
+    int firstShot = 0;
     std::string screenshot, driver;
     bool debug = false, info = false, glow = true, fullscreen = false;
     int w = 1280, h = 720;
@@ -1945,18 +2030,19 @@ int run(int argc, char** argv)
         else if (a == "--moon") state.moon = std::stof(next());
         else if (a == "--moon-size") moonSize = std::stof(next());
         else if (a == "--view") state.sony = std::clamp(std::stoi(next()), 0, 9);
-        else if (a == "--path") state.play(State::Path);
-        else if (a == "--show") state.play(State::Show);
+        else if (a == "--path") start = State::Path;
+        else if (a == "--show") start = State::Show;
         else if (a == "--shot")                       // the show from this shot on, for example 7a
         {
             std::string shot = next();
             int n = 0;
             while (n < State::Shots && State::shotName(n) != shot) n++;
             if (n == State::Shots) throw std::runtime_error("there is no shot " + shot);
-            state.play(State::Show, n);
+            start = State::Show;
+            firstShot = n;
         }
         else if (a == "--main-look") state.shotLooks = false;   // instead of the look of each shot
-        else if (a == "--time") state.time = std::stof(next());   // where to start on the path, after the options above
+        else if (a == "--time") state.time = std::stof(next());   // where to start on the path
         else if (a == "--screenshot") screenshot = next();
         else if (a == "--size")                       // of the screenshot, for example 1920x1080
         {
@@ -1977,6 +2063,13 @@ int run(int argc, char** argv)
 
     SDL_SetAppMetadata("PS3 Earth Visualizer", EARTH_VERSION, "ps3-earth");
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
+    if (!prepareData(screenshot.empty())) return 0;
+    if (start != State::Free)
+    {
+        const float time = state.time;
+        state.play(start, firstShot);
+        state.time = time;
+    }
     Gpu gpu;
     gpu.init(driver, debug);
     std::string name = SDL_GetGPUDeviceDriver(gpu.device);

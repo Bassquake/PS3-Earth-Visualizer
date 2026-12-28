@@ -76,6 +76,6 @@ foreach ($image in @('face_neg_z_ul', 'stars'), @('disk', 'sun_disc')) {
     $bitmap.Dispose()
 }
 $tables = Join-Path (Split-Path $InDir) 'atm'
-Copy-Item "$tables\_optical_depth_table.dump" "$OutDir\optical_depth.dump"
-Copy-Item "$tables\_ie_table.dump" "$OutDir\ground_light.dump"
+Copy-Item -LiteralPath "$tables\_optical_depth_table.dump" "$OutDir\optical_depth.dump"
+Copy-Item -LiteralPath "$tables\_ie_table.dump" "$OutDir\ground_light.dump"
 "Wrote 18 cube faces, the star tile, the sun disc and two atmosphere tables to $OutDir"

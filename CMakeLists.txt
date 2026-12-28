@@ -17,7 +17,7 @@
 # To run, it needs a Vulkan driver (mesa-vulkan-drivers, or the graphics card's own).
 
 cmake_minimum_required(VERSION 3.25)
-project(PS3Earth VERSION 0.1 LANGUAGES C CXX)   # the release version, shown in the window title and package names
+project(PS3Earth VERSION 0.2 LANGUAGES C CXX)   # the release version, shown in the window title and package names
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -83,6 +83,16 @@ endif()
 
 set(data "${CMAKE_BINARY_DIR}/bin/data")
 set(data_files)
+set(sony_files)   # those made from earth.qrc. They are never packaged: setup.ps1 makes them on the user's PC.
+set(own_files)
+
+function(sort_file folder file)
+    if(folder MATCHES "^${CMAKE_SOURCE_DIR}/src")
+        set(own_files ${own_files} "${file}" PARENT_SCOPE)
+    else()
+        set(sony_files ${sony_files} "${file}" PARENT_SCOPE)
+    endif()
+endfunction()
 
 function(stage_file from to)
     if(NOT EXISTS "${from}")
@@ -91,6 +101,9 @@ function(stage_file from to)
     add_custom_command(OUTPUT "${data}/${to}" DEPENDS "${from}"
         COMMAND ${CMAKE_COMMAND} -E copy "${from}" "${data}/${to}" VERBATIM)
     set(data_files ${data_files} "${data}/${to}" PARENT_SCOPE)
+    sort_file("${from}" "${to}")
+    set(sony_files ${sony_files} PARENT_SCOPE)
+    set(own_files ${own_files} PARENT_SCOPE)
 endfunction()
 
 # Shaders are recompiled when DXC is available. It has no Linux arm64 release, so otherwise the binaries that
@@ -144,6 +157,7 @@ foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCo
                 COMMAND "${DXC}" -nologo -T ${profile} -E main ${options} -Fo "${output}" "${folder}/${name}.hlsl"
                 COMMENT "Compiling ${name}.${format}" VERBATIM)
             list(APPEND data_files "${output}")
+            sort_file("${folder}" "shaders/${name}.${format}")
         endforeach()
     endforeach()
 endforeach()
@@ -178,7 +192,25 @@ if(BUILD_TESTING)
 endif()
 
 install(TARGETS globe RUNTIME DESTINATION . COMPONENT globe)
-install(DIRECTORY "${data}" DESTINATION . COMPONENT globe)
+foreach(file ${own_files})   # not the files from earth.qrc
+    cmake_path(GET file PARENT_PATH folder)
+    install(FILES "${data}/${file}" DESTINATION "data/${folder}" COMPONENT globe)
+endforeach()
+list(JOIN sony_files "\n" text)
+file(WRITE "${CMAKE_BINARY_DIR}/files.txt" "${text}\n")
+configure_file(package/README.txt README.txt @ONLY)
+install(FILES "${CMAKE_BINARY_DIR}/README.txt" DESTINATION . COMPONENT globe)
+install(FILES LICENSE DESTINATION licenses RENAME PS3-Earth-Visualizer.txt COMPONENT globe)
+file(GLOB sdl_license "${CMAKE_SOURCE_DIR}/toolchain/SDL3-*/LICENSE.txt" "${CMAKE_BINARY_DIR}/_deps/sdl3-src/LICENSE.txt")
+if(sdl_license)
+    list(GET sdl_license 0 sdl_license)
+    install(FILES "${sdl_license}" DESTINATION licenses RENAME SDL3.txt COMPONENT globe)
+endif()
+if(MINGW)
+    install(FILES "${llvm}/LICENSE.TXT" DESTINATION licenses RENAME LLVM-runtime.txt COMPONENT globe)
+    install(FILES "${llvm}/${triple}/share/mingw32/COPYING.MinGW-w64-runtime.txt" "${llvm}/${triple}/share/mingw32/COPYING.winpthreads.txt"
+        DESTINATION licenses COMPONENT globe)
+endif()
 if(WIN32)
     install(FILES $<TARGET_RUNTIME_DLLS:globe> DESTINATION . COMPONENT globe)
 elseif(TARGET SDL3-shared)   # built here rather than installed on the system
@@ -190,6 +222,21 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
     set(arch arm64)
 else()
     set(arch x64)
+endif()
+if(WIN32)   # what setup.ps1 needs. dxil.dll is left out: its license is stricter, and dxc works without it.
+    install(FILES setup.ps1 extract_qrc.ps1 convert_shaders.ps1 compile_shaders.ps1 prepare_textures.ps1 prepare_camera.ps1
+        "${CMAKE_BINARY_DIR}/files.txt" DESTINATION setup COMPONENT globe)
+    install(FILES tools/RsxShaderConverter.cs DESTINATION setup/tools COMPONENT globe)
+    file(GLOB dxc_folder "${CMAKE_SOURCE_DIR}/toolchain/dxc-*")
+    if(dxc_folder)
+        list(GET dxc_folder -1 dxc_folder)
+        cmake_path(GET dxc_folder FILENAME dxc_name)
+        install(FILES "${dxc_folder}/bin/${arch}/dxc.exe" "${dxc_folder}/bin/${arch}/dxcompiler.dll"
+            DESTINATION "setup/toolchain/${dxc_name}/bin/${arch}" COMPONENT globe)
+        install(FILES "${dxc_folder}/LICENSE-LLVM.txt" DESTINATION licenses RENAME DirectXShaderCompiler.txt COMPONENT globe)
+    else()
+        message(WARNING "toolchain/ has no dxc-*: a package made now cannot prepare the files from earth.qrc")
+    endif()
 endif()
 set(CPACK_PACKAGE_FILE_NAME "ps3-earth-v${PROJECT_VERSION}-${system}-${arch}")
 if(WIN32)

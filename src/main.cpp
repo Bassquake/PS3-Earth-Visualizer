@@ -1858,6 +1858,14 @@ struct State
     static constexpr int Shots = 30;
     static std::string shotName(int i) { return std::to_string(i / 3) + std::string(i % 3 ? 1 : 0, char('a' + i % 3 - 1)); }
 
+    // What is on screen, for the debug title.
+    std::string scene() const
+    {
+        if (mode == Show) return "shot " + shotName(shot);
+        if (mode == Path) return "main camera path";
+        return sony >= 0 ? "view " + std::to_string(sony) : "free camera";
+    }
+
     void play(Mode m, int which = 0)
     {
         mode = m;
@@ -1921,7 +1929,7 @@ int run(int argc, char** argv)
 {
     State state;
     std::string screenshot, driver;
-    bool debug = false, glow = true, fullscreen = false;
+    bool debug = false, info = false, glow = true, fullscreen = false;
     int w = 1280, h = 720;
     float starBrightness = 1, exposure = 0, moonSize = 1;
     root = std::string(SDL_GetBasePath()) + "data/";
@@ -1961,7 +1969,8 @@ int run(int argc, char** argv)
         else if (a == "--fullscreen") fullscreen = true;
         else if (a == "--exposure") exposure = std::stof(next());   // instead of automatic
         else if (a == "--gpu") driver = next();       // vulkan or direct3d12
-        else if (a == "--debug") debug = true;        // API checks and, where installed, validation layers
+        else if (a == "-d") info = true;              // the scene, frame rate and so on in the window title
+        else if (a == "--debug") debug = info = true; // the same, with API checks and, where installed, validation layers
         else if (a == "--root") root = std::string(next()) + "/";   // before the camera options
         else throw std::runtime_error("unknown option " + a);
     }
@@ -2013,6 +2022,7 @@ int run(int argc, char** argv)
     bool running = true, cut = true;   // cut: the picture jumps to something new
     Uint64 last = SDL_GetTicksNS(), counted = last;
     int frames = 0;
+    std::string shown, stats;          // the scene and measurements in the debug title
     while (running)
     {
         SDL_Event e;
@@ -2075,17 +2085,20 @@ int run(int argc, char** argv)
         scene.exposure.submit(cmd);
         if (!target) { SDL_Delay(10); continue; }
         frames++;
-        if (now - counted > 1000000000)
+        const bool count = now - counted > 1000000000;
+        if (count)
         {
-            std::string title = std::string(AppName) + " - " + name + ", " + std::to_string(int(frames * 1e9 / (now - counted) + 0.5)) +
-                                " fps, scattering tables " + std::to_string(scene.atmosphereTime / frames / 1000) + " us per frame, exposure " + std::to_string(scene.exposure.value).substr(0, 5);
-            if (state.mode == State::Path) title += ", camera path";
-            if (state.mode == State::Show) title += ", shot " + State::shotName(state.shot);
-            if (state.mode != State::Free) title += " at " + std::to_string(int(state.time)) + " of " + std::to_string(int(state.path.length())) + " s";
-            SDL_SetWindowTitle(window, title.c_str());
+            stats = ", " + name + ", " + std::to_string(int(frames * 1e9 / (now - counted) + 0.5)) + " fps, scattering tables " + std::to_string(scene.atmosphereTime / frames / 1000) + " us per frame, exposure " + std::to_string(scene.exposure.value).substr(0, 5);
             counted = now;
             frames = 0;
             scene.atmosphereTime = 0;
+        }
+        if (info && (count || shown != state.scene()))   // once a second, and at once when the scene changes
+        {
+            shown = state.scene();
+            std::string title = std::string(AppName) + " - " + shown;
+            if (state.mode != State::Free) title += " at " + std::to_string(int(state.time)) + " of " + std::to_string(int(state.path.length())) + " s";
+            SDL_SetWindowTitle(window, (title + stats).c_str());
         }
     }
     SDL_WaitForGPUIdle(gpu.device);

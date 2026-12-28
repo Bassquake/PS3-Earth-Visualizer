@@ -68,7 +68,8 @@ The program is `build/linux/bin/globe`. It needs a Vulkan driver. `cpack --prese
 | **F** | Fullscreen on and off |
 | **Esc** | Leave fullscreen, or quit |
 
-To start with the show in fullscreen, run `globe --show --fullscreen`. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
+To start with the show in fullscreen, run `globe --show --fullscreen`. With `-d`, the window title also shows the scene
+(for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
 ## Status
 

@@ -9,8 +9,21 @@ This is an unofficial project and is not connected with Sony. Sony's files are n
 ## Use a release
 
 1. Download the Windows zip from the Releases page and unpack it into a folder of your own.
-2. Copy your `earth.qrc` into that folder, next to `ps3-earth-visualizer.exe`.
-3. Start `ps3-earth-visualizer.exe`. The first time, it makes the files it needs from `earth.qrc`, which takes a few seconds.
+2. Start `ps3-earth-visualizer.exe`. The first time, it asks for `earth.qrc`: choose the file, or drop it on the window.
+   Your RPCS3 folder or an unpacked `dev_flash` folder works too. It then prepares the files it needs, which takes a few seconds.
+
+You can also drop any of these on `ps3-earth-visualizer.exe` itself, or copy `earth.qrc` next to it before starting.
+
+### Getting earth.qrc
+
+The PS3 emulator [RPCS3](https://rpcs3.net) can unpack it from Sony's own system update:
+
+1. Download the PS3 system update, `PS3UPDAT.PUP`, from Sony's PlayStation website.
+2. In RPCS3, choose **File > Install Firmware** and pick `PS3UPDAT.PUP`.
+3. Start `ps3-earth-visualizer.exe`, click **Choose folder** and pick the folder that `rpcs3.exe` is in.
+
+The file is then in `dev_flash\vsh\resource\qgl` in the RPCS3 folder. RPCS3 on Linux normally puts `dev_flash` in
+`~/.config/rpcs3`.
 
 The program is not signed, so Windows may say that it protected your PC: click **More info**, then **Run anyway**.
 

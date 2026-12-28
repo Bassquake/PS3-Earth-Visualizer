@@ -1925,23 +1925,164 @@ void saveScreenshot(Gpu& gpu, SDL_GPUCommandBuffer* cmd, SDL_GPUTexture* texture
     SDL_UnmapGPUTransferBuffer(gpu.device, transfer);
 }
 
-// The program comes without Sony's files. The first time it runs, setup/setup.ps1 makes them from the user's own earth.qrc,
-// which takes a moment, so a small window shows how far it is. Returns false if the user closes that window.
-bool prepareData(bool showWindow)
-{
-    auto exists = [](const std::string& path) { return SDL_GetPathInfo(path.c_str(), nullptr); };
-    if (exists(root + "camera/main.path")) return true;   // setup.ps1 copies this one last
+// ---- first start: Sony's files ----
+//
+// The program comes without them. The first time it runs, setup/setup.ps1 makes them from the user's own earth.qrc.
 
-    const std::string base = SDL_GetBasePath();
+bool exists(const std::string& path) { return SDL_GetPathInfo(path.c_str(), nullptr); }
+
 #ifdef _WIN32
-    if (!exists(base + "setup/setup.ps1")) throw std::runtime_error("The setup folder is missing. Unpack the whole zip into one folder and start the program there.");
-    if (!exists(base + "earth.qrc"))
-        throw std::runtime_error("This program needs the file earth.qrc from your own PS3 firmware.\n\nCopy it into this folder, then start the program again:\n" + base +
-                                 "\n\nIn an unpacked firmware it is in dev_flash\\vsh\\resource\\qgl.");
+// Finds earth.qrc from something the user chose or dropped: the file itself, or a folder that has it, such as the ones of
+// an unpacked firmware or of the emulator RPCS3. Returns nothing, and says why in problem, if it is not there.
+std::string findQrc(std::string path, std::string& problem)
+{
+    while (path.size() > 3 && (path.back() == '/' || path.back() == '\\')) path.pop_back();
+    SDL_PathInfo info;
+    if (!SDL_GetPathInfo(path.c_str(), &info)) { problem = "That file or folder cannot be opened."; return ""; }
+    if (info.type == SDL_PATHTYPE_DIRECTORY)
+    {
+        for (const char* folder : { "", "qgl/", "resource/qgl/", "vsh/resource/qgl/", "dev_flash/vsh/resource/qgl/", "portable/dev_flash/vsh/resource/qgl/" })
+        {
+            const std::string file = path + "/" + folder + "earth.qrc";
+            if (exists(file)) return file;
+        }
+        problem = "There is no earth.qrc in that folder.";
+        return "";
+    }
+    char start[4] = {};
+    if (SDL_IOStream* file = SDL_IOFromFile(path.c_str(), "rb"))
+    {
+        SDL_ReadIO(file, start, sizeof start);
+        SDL_CloseIO(file);
+    }
+    if (std::memcmp(start, "QRC", 3) == 0) return path;
+    problem = std::memcmp(start, "SCEU", 4) == 0 ? "Install that update in RPCS3 first." : "That file is not earth.qrc.";
+    return "";
+}
 
+// The window that asks for earth.qrc, and then shows how far setup.ps1 is.
+struct SetupWindow
+{
+    static constexpr int W = 720, H = 300;
+    SDL_Window* window = nullptr;
+    SDL_Renderer* renderer = nullptr;
+    Uint32 chosen = SDL_RegisterEvents(1);   // sent when a file or folder dialog closes; data1 is the path, if any
+
+    SetupWindow() { check(SDL_CreateWindowAndRenderer(AppName, W, H, 0, &window, &renderer)); }
+    ~SetupWindow() { SDL_DestroyRenderer(renderer); SDL_DestroyWindow(window); }
+    SetupWindow(const SetupWindow&) = delete;
+    SetupWindow& operator=(const SetupWindow&) = delete;
+
+    void clear()
+    {
+        SDL_SetRenderScale(renderer, 1, 1);
+        SDL_SetRenderDrawColor(renderer, 8, 12, 24, 255);
+        SDL_RenderClear(renderer);
+    }
+    void print(float x, float y, const std::string& text, bool warning = false)   // letters are 16 pixels wide
+    {
+        SDL_SetRenderScale(renderer, 2, 2);
+        if (warning) SDL_SetRenderDrawColor(renderer, 255, 200, 90, 255);
+        else SDL_SetRenderDrawColor(renderer, 220, 230, 245, 255);
+        SDL_RenderDebugText(renderer, x / 2, y / 2, text.c_str());
+        SDL_SetRenderScale(renderer, 1, 1);
+    }
+
+    // The system may call this from another thread.
+    static void SDLCALL dialogClosed(void* self, const char* const* files, int)
+    {
+        SDL_Event e{};
+        e.type = static_cast<SetupWindow*>(self)->chosen;
+        e.user.data1 = files && files[0] ? SDL_strdup(files[0]) : nullptr;
+        if (!SDL_PushEvent(&e)) SDL_free(e.user.data1);
+    }
+
+    // Asks for earth.qrc until there is one. Returns nothing if the user quits.
+    std::string ask(std::string problem)
+    {
+        const char* labels[] = { "Choose file", "Choose folder", "Quit" };
+        const SDL_FRect buttons[] = { { 32, 232, 208, 40 }, { 256, 232, 240, 40 }, { 592, 232, 96, 40 } };
+        int selected = 0;
+        bool waiting = false;   // for a dialog
+        for (;;)
+        {
+            int pressed = -1;
+            std::string path;
+            SDL_Event e;
+            while (SDL_PollEvent(&e))
+            {
+                if (e.type == SDL_EVENT_QUIT) return "";
+                if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) path = e.drop.data;
+                if (e.type == chosen)
+                {
+                    waiting = false;
+                    if (e.user.data1) path = static_cast<const char*>(e.user.data1);
+                    SDL_free(e.user.data1);
+                }
+                if (waiting) continue;
+                if (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+                {
+                    const bool click = e.type == SDL_EVENT_MOUSE_BUTTON_DOWN;
+                    const SDL_FPoint at = click ? SDL_FPoint{ e.button.x, e.button.y } : SDL_FPoint{ e.motion.x, e.motion.y };
+                    for (int i = 0; i < 3; i++)
+                        if (SDL_PointInRectFloat(&at, &buttons[i])) { selected = i; if (click && e.button.button == SDL_BUTTON_LEFT) pressed = i; }
+                }
+                else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)
+                {
+                    if (e.key.key == SDLK_ESCAPE) return "";
+                    if (e.key.key == SDLK_RIGHT || e.key.key == SDLK_TAB) selected = (selected + 1) % 3;
+                    if (e.key.key == SDLK_LEFT) selected = (selected + 2) % 3;
+                    if (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER || e.key.key == SDLK_SPACE) pressed = selected;
+                }
+            }
+            if (!path.empty())
+            {
+                const std::string file = findQrc(path, problem);
+                if (!file.empty()) return file;
+            }
+            if (pressed == 2) return "";
+            if (pressed >= 0)
+            {
+                static const SDL_DialogFileFilter filters[] = { { "earth.qrc", "qrc" }, { "All files", "*" } };
+                waiting = true;
+                if (pressed == 0) SDL_ShowOpenFileDialog(dialogClosed, this, window, filters, 2, nullptr, false);
+                else SDL_ShowOpenFolderDialog(dialogClosed, this, window, nullptr, false);
+            }
+
+            clear();
+            print(32, 28, "This program needs the file earth.qrc");
+            print(32, 52, "from your own PS3 firmware.");
+            print(32, 92, "Drop it here, or drop your RPCS3 folder");
+            print(32, 116, "or an unpacked dev_flash folder.");
+            print(32, 164, problem, true);
+            for (int i = 0; i < 3; i++)
+            {
+                if (i == selected) SDL_SetRenderDrawColor(renderer, 40, 90, 170, 255);
+                else SDL_SetRenderDrawColor(renderer, 30, 42, 70, 255);
+                SDL_RenderFillRect(renderer, &buttons[i]);
+                print(buttons[i].x + 16, buttons[i].y + 12, labels[i]);
+            }
+            SDL_RenderPresent(renderer);
+            SDL_Delay(15);
+        }
+    }
+
+    void showStep(const std::string& step)
+    {
+        clear();
+        print(32, 40, "Preparing the files from your earth.qrc.");
+        print(32, 68, "This is only needed the first time.");
+        print(32, 124, "Step " + step + std::string(SDL_GetTicks() / 500 % 4, '.'));
+        SDL_RenderPresent(renderer);
+    }
+};
+
+// Runs setup.ps1. Returns false if the user closes the window, and throws if it fails.
+bool runSetup(const std::string& base, const std::string& qrc, SetupWindow* window)
+{
     const char* windows = SDL_getenv("SystemRoot");
     const std::string shell = std::string(windows ? windows : "C:\\Windows") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
-    const std::string script = base + "setup\\setup.ps1", qrc = base + "earth.qrc", data = root.substr(0, root.size() - 1);
+    const std::string script = base + "setup\\setup.ps1", data = root.substr(0, root.size() - 1);
     const char* args[] = { shell.c_str(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script.c_str(),
                            "-Qrc", qrc.c_str(), "-Data", data.c_str(), nullptr };
     SDL_Environment* environment = check(SDL_CreateEnvironment(true));
@@ -1957,14 +2098,10 @@ bool prepareData(bool showWindow)
     SDL_DestroyEnvironment(environment);
     if (!process) throw std::runtime_error("Cannot start PowerShell to prepare the files: " + startError);
 
-    SDL_Window* window = nullptr;
-    SDL_Renderer* renderer = nullptr;
-    if (showWindow && !SDL_CreateWindowAndRenderer(AppName, 720, 200, 0, &window, &renderer)) SDL_Log("no setup window: %s", SDL_GetError());
-
     std::string text, step = "starting", error, last;
     int code = 0;
     bool closed = false;
-    for (bool running = true; running;)
+    for (bool running = true; running && !closed;)
     {
         running = !SDL_WaitProcess(process, false, &code);   // before reading, so that the last lines are read too
         char part[1024];
@@ -1979,29 +2116,51 @@ bool prepareData(bool showWindow)
         }
         SDL_Event e;
         while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) closed = true;
-        if (closed) { SDL_KillProcess(process, true); break; }
-        if (renderer)
-        {
-            SDL_SetRenderDrawColor(renderer, 8, 12, 24, 255);
-            SDL_RenderClear(renderer);
-            SDL_SetRenderDrawColor(renderer, 220, 230, 245, 255);
-            SDL_SetRenderScale(renderer, 2, 2);
-            SDL_RenderDebugText(renderer, 16, 20, "Preparing the files from your earth.qrc.");
-            SDL_RenderDebugText(renderer, 16, 34, "This is only needed the first time.");
-            SDL_RenderDebugText(renderer, 16, 62, ("Step " + step + std::string(SDL_GetTicks() / 500 % 4, '.')).c_str());
-            SDL_RenderPresent(renderer);
-        }
+        if (window) window->showStep(step);
         SDL_Delay(30);
     }
+    if (closed) SDL_KillProcess(process, true);
     SDL_DestroyProcess(process);
-    if (renderer) SDL_DestroyRenderer(renderer);
-    if (window) SDL_DestroyWindow(window);
     if (closed) return false;
     if (code != 0 || !exists(root + "camera/main.path"))
         throw std::runtime_error("The files could not be prepared.\n\n" + (!error.empty() ? error : !last.empty() ? last : "PowerShell stopped without a message."));
-    SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
     return true;
+}
+#endif
+
+// Makes Sony's files if they are not there yet. given is a file or folder that was dropped on the program, or empty.
+// Without a window it never asks. Returns false if the user quits.
+bool prepareData(const std::string& given, bool showWindow)
+{
+    if (exists(root + "camera/main.path")) return true;   // setup.ps1 copies this one last
+    const std::string base = SDL_GetBasePath();
+#ifdef _WIN32
+    if (!exists(base + "setup/setup.ps1")) throw std::runtime_error("The setup folder is missing. Unpack the whole zip into one folder and start the program there.");
+    std::string problem, ignored;
+    std::string qrc = given.empty() ? "" : findQrc(given, problem);
+    if (qrc.empty() && given.empty()) qrc = findQrc(base, ignored);   // earth.qrc or dev_flash next to the program
+    if (!showWindow)
+    {
+        if (qrc.empty()) throw std::runtime_error("earth.qrc from your own PS3 firmware is needed. Copy it into " + base);
+        return runSetup(base, qrc, nullptr);
+    }
+    SetupWindow window;
+    for (;;)
+    {
+        if (qrc.empty()) qrc = window.ask(problem);
+        if (qrc.empty()) return false;
+        try
+        {
+            if (!runSetup(base, qrc, &window)) return false;
+            SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+            return true;
+        }
+        catch (const std::exception& e) { SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, AppName, e.what(), window.window); }
+        qrc.clear();   // and ask for another one
+        problem.clear();
+    }
 #else
+    (void)given;
     (void)showWindow;
     throw std::runtime_error("The files from the PS3 are missing. They can only be prepared on Windows for now: start the Windows version there once with your own earth.qrc, "
                              "then copy its data folder into this folder:\n" + base);
@@ -2013,7 +2172,7 @@ int run(int argc, char** argv)
     State state;
     State::Mode start = State::Free;   // what to play first, and from which shot
     int firstShot = 0;
-    std::string screenshot, driver;
+    std::string screenshot, driver, given;
     bool debug = false, info = false, glow = true, fullscreen = false;
     int w = 1280, h = 720;
     float starBrightness = 1, exposure = 0, moonSize = 1;
@@ -2058,12 +2217,13 @@ int run(int argc, char** argv)
         else if (a == "-d") info = true;              // the scene, frame rate and so on in the window title
         else if (a == "--debug") debug = info = true; // the same, with API checks and, where installed, validation layers
         else if (a == "--root") root = std::string(next()) + "/";   // before the camera options
+        else if (!a.empty() && a[0] != '-') given = a;   // earth.qrc, or a folder that has it, dropped on the program
         else throw std::runtime_error("unknown option " + a);
     }
 
     SDL_SetAppMetadata("PS3 Earth Visualizer", EARTH_VERSION, "ps3-earth");
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
-    if (!prepareData(screenshot.empty())) return 0;
+    if (!prepareData(given, screenshot.empty())) return 0;
     if (start != State::Free)
     {
         const float time = state.time;

@@ -2,20 +2,32 @@ PS3 Earth Visualizer v@PROJECT_VERSION@
 ===========================
 
 An unofficial port of the PlayStation 3 Earth visualizer. It is not connected with Sony, and Sony's files are not
-included: you need the file earth.qrc from your own PS3 firmware. In an unpacked firmware it is here:
-
-    dev_flash\vsh\resource\qgl\earth.qrc
+included: you need the file earth.qrc from your own PS3 firmware. See "Getting earth.qrc" below.
 
 
 Windows
 -------
 1. Unpack the whole zip into a folder of your own, not into Program Files.
-2. Copy earth.qrc into that folder, next to ps3-earth-visualizer.exe.
-3. Start ps3-earth-visualizer.exe.
+2. Start ps3-earth-visualizer.exe.
    If Windows says it protected your PC, that is because the program is not signed: click More info, then Run anyway.
 
-The first time, it makes the files it needs from earth.qrc and puts them in the data folder. After that it starts
-straight away, and earth.qrc is not needed any more.
+The first time, it asks for earth.qrc. Choose the file, or drop it on the window. You can also choose or drop your
+RPCS3 folder or an unpacked dev_flash folder, and it finds the file in there. Dropping any of these on
+ps3-earth-visualizer.exe itself works too, and so does copying earth.qrc next to it before starting.
+
+It then makes the files it needs and puts them in the data folder. After that it starts straight away, and earth.qrc
+is not needed any more.
+
+Getting earth.qrc
+-----------------
+The PS3 emulator RPCS3 can unpack it from Sony's own system update:
+1. Download the PS3 system update, PS3UPDAT.PUP, from Sony's PlayStation website.
+2. Get RPCS3 from https://rpcs3.net and start it.
+3. In RPCS3, choose File, Install Firmware, and pick PS3UPDAT.PUP.
+4. Start ps3-earth-visualizer.exe, click Choose folder and pick the folder that rpcs3.exe is in.
+
+The file is then in dev_flash\vsh\resource\qgl in the RPCS3 folder. RPCS3 on Linux normally puts dev_flash in
+~/.config/rpcs3.
 
 Linux
 -----

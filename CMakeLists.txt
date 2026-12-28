@@ -1,4 +1,4 @@
-# Builds the globe program for Windows and Linux on x64 and arm64.
+# Builds ps3-earth-visualizer for Windows and Linux on x64 and arm64.
 #
 # First, on Windows: extract_qrc.ps1, convert_shaders.ps1, compile_shaders.ps1 and prepare_textures.ps1 create
 # shaders/ and textures/ from earth.qrc. Both folders work on every platform, so for Linux just copy them over.
@@ -60,6 +60,7 @@ target_compile_features(globe PRIVATE cxx_std_17)
 target_link_libraries(globe PRIVATE SDL3::SDL3-shared)
 # Everything sits in one folder, which can be moved or copied as a whole.
 set_target_properties(globe PROPERTIES
+    OUTPUT_NAME ps3-earth-visualizer   # the program's file name
     CXX_EXTENSIONS OFF
     WIN32_EXECUTABLE ON
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/bin>"

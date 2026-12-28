@@ -38,7 +38,7 @@ The first line allows scripts in this PowerShell window only.
 .\build.ps1
 ```
 
-The program is `build\windows-x64\bin\globe.exe`. Add `-Arch arm64` to build for arm64, and `-Package` to make a zip.
+The program is `build\windows-x64\bin\ps3-earth-visualizer.exe`. Add `-Arch arm64` to build for arm64, and `-Package` to make a zip.
 
 ## Build on Linux
 
@@ -52,7 +52,7 @@ cmake --preset linux
 cmake --build --preset linux
 ```
 
-The program is `build/linux/bin/globe`. It needs a Vulkan driver. `cpack --preset linux` makes a tar.gz.
+The program is `build/linux/bin/ps3-earth-visualizer`. It needs a Vulkan driver. `cpack --preset linux` makes a tar.gz.
 
 ## Controls
 
@@ -68,7 +68,7 @@ The program is `build/linux/bin/globe`. It needs a Vulkan driver. `cpack --prese
 | **F** | Fullscreen on and off |
 | **Esc** | Leave fullscreen, or quit |
 
-To start with the show in fullscreen, run `globe --show --fullscreen`. With `-d`, the window title also shows the scene
+To start with the show in fullscreen, run `ps3-earth-visualizer --show --fullscreen`. With `-d`, the window title also shows the scene
 (for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
 ## Status

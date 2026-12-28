@@ -1,4 +1,4 @@
-# Builds the globe with CMake and the portable tools in toolchain\. The result is build\windows-<arch>\bin.
+# Builds the program with CMake and the portable tools in toolchain\. The result is build\windows-<arch>\bin.
 # -Package also makes a zip of it.
 param(
     [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
@@ -43,4 +43,4 @@ finally {
     Pop-Location
     $env:PATH = $oldPath
 }
-"Built $PSScriptRoot\build\windows-$Arch\bin\globe.exe"
+"Built $PSScriptRoot\build\windows-$Arch\bin\ps3-earth-visualizer.exe"

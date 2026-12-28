@@ -15,7 +15,7 @@ BEGIN
         BEGIN
             VALUE "FileDescription", "PS3 Earth Visualizer"
             VALUE "FileVersion", "@PROJECT_VERSION@"
-            VALUE "OriginalFilename", "globe.exe"
+            VALUE "OriginalFilename", "ps3-earth-visualizer.exe"
             VALUE "ProductName", "PS3 Earth Visualizer"
             VALUE "ProductVersion", "v@PROJECT_VERSION@"
         END

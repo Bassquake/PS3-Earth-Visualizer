@@ -46,11 +46,12 @@ O, or drag  free camera; the wheel zooms, and the right button moves the sun
 Space       pause
 L           each shot's own look, or the main look
 B, E        glow, automatic exposure on and off
-F           fullscreen on and off
+F           switch between fullscreen and a window
 P           save the file that the Android app asks for (it has Sony's files in it, so do not share it)
-Esc         leave fullscreen, or quit
+Esc         leave fullscreen; in a window, quit
 
-Start it with --show --fullscreen to go straight to the show, or with -d for debug information in the window title.
+It starts in fullscreen. Start it with --window for a window, with --show to go straight to the show, or with -d for a
+window with debug information in its title.
 
 
 Source code: https://github.com/Bassquake/PS3_Earth_Visualiser

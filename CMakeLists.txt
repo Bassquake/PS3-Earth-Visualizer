@@ -18,7 +18,7 @@
 # To run, it needs a Vulkan driver (mesa-vulkan-drivers, or the graphics card's own).
 
 cmake_minimum_required(VERSION 3.25)
-project(PS3Earth VERSION 0.4 LANGUAGES C CXX)   # the release version, shown in the window title and package names
+project(PS3Earth VERSION 0.5 LANGUAGES C CXX)   # the release version, shown in the window title and package names
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)

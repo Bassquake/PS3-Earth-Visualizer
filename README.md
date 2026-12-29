@@ -135,11 +135,11 @@ without the files made from `earth.qrc`.
 | **Space** | Pause |
 | **L** | Each shot's own look, or the main look |
 | **B** / **E** | Glow / automatic exposure on and off |
-| **F** | Fullscreen on and off |
+| **F** | Switch between fullscreen and a window |
 | **P** | Save the file for the Android app |
-| **Esc** | Leave fullscreen, or quit |
+| **Esc** | Leave fullscreen; in a window, quit |
 
-To start with the show in fullscreen, run `ps3-earth-visualizer --show --fullscreen`. With `-d`, the window title also shows the scene
+The program starts in fullscreen; add `--window` to start in a window, and `--show` to start with the show. With `-d`, it starts in a window whose title also shows the scene
 (for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
 On Android, tap the picture to show or hide the buttons, drag to look around and pinch to zoom. **Sharper** draws in 1080 lines

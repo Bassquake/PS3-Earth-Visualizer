@@ -2721,6 +2721,7 @@ int run(int argc, char** argv)
     maxHeight = 720;
 #else
     root = std::string(SDL_GetBasePath()) + "data/";
+    fullscreen = true;
 #endif
     std::vector<std::string> options(argv + std::min(argc, 1), argv + argc);
 #ifdef SDL_PLATFORM_ANDROID
@@ -2764,7 +2765,8 @@ int run(int argc, char** argv)
         }
         else if (a == "--stars") starBrightness = std::stof(next());
         else if (a == "--no-bloom") glow = false;
-        else if (a == "--fullscreen") fullscreen = true;
+        else if (a == "--fullscreen") fullscreen = true;   // as usual, but also with -d
+        else if (a == "--window") fullscreen = false;
         else if (a == "--exposure") exposure = std::stof(next());   // instead of automatic
         else if (a == "--gpu") driver = next();       // vulkan or direct3d12
         else if (a == "--height") maxHeight = std::max(0, std::stoi(next()));
@@ -2782,6 +2784,8 @@ int run(int argc, char** argv)
         else if (!a.empty() && a[0] != '-') given = a;   // earth.qrc, or a folder that has it, dropped on the program
         else throw std::runtime_error("unknown option " + a);
     }
+
+    if (info && std::find(options.begin(), options.end(), "--fullscreen") == options.end()) fullscreen = false;   // to see the title
 
     SDL_SetAppMetadata("PS3 Earth Visualizer", EARTH_VERSION, "ps3-earth");
     if (!screenshot.empty() || !packTo.empty() || (eyes && measure)) touch = false;
@@ -2866,7 +2870,7 @@ int run(int argc, char** argv)
         return 0;
     }
 
-    SDL_Window* window = check(SDL_CreateWindow(AppName, 1280, 720, SDL_WINDOW_RESIZABLE));
+    SDL_Window* window = check(SDL_CreateWindow(AppName, 1280, 720, SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0)));
 #if !defined(_WIN32) && !defined(SDL_PLATFORM_ANDROID)   // Windows takes the icon from the program itself, in the size it needs
     SDL_Surface* icon = loadSurface(root + "icon.png");
     if (!SDL_SetWindowIcon(window, icon)) SDL_Log("no window icon: %s", SDL_GetError());   // not every desktop has them

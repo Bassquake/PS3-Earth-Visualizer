@@ -1,18 +1,22 @@
 # PS3 Earth Visualizer
 
+![Screenshot of PS3 Earth Visualizer.](https://github.com/Bassquake/PS3-Earth-Visualizer/blob/master/assets/screenshot-windows.jpg)
+
 A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, to Android, and as a panel for foobar2000. It uses Sony's own shaders,
 converted for Vulkan and Direct3D 12, and Sony's camera paths and settings.
 
-This is an unofficial project and is not connected with Sony. Sony's files are not included: you need your own copy of
-`earth.qrc` from a PS3. In an unpacked firmware it is in `dev_flash\vsh\resource\qgl`.
+This is an unofficial project and is not connected with Sony. 
+
+> [!IMPORTANT]
+> Sony's files are not included: you need your own copy of `earth.qrc` from a PS3. In an unpacked firmware it is in `dev_flash\vsh\resource\qgl` if you use [RPCS3](https://rpcs3.net/).
 
 ## Use a release
 
-1. Download the Windows zip from the Releases page and unpack it into a folder of your own.
-2. Start `ps3-earth-visualizer.exe`. The first time, it asks for `earth.qrc`: choose the file, or drop it on the window.
-   Your RPCS3 folder or an unpacked `dev_flash` folder works too. It then prepares the files it needs, which takes a few seconds.
+1. Download from the Releases page and unpack it into a folder of your own (if .zip or .gz).
+2. Start `ps3-earth-visualizer.exe` or equivalent. The first time, it asks for `earth.qrc`: choose the file, or drop it on the window.
+   Your RPCS3 folder or an unpacked `dev_flash` folder works too if you already have it. It then prepares the files it needs, which takes a few seconds.
 
-You can also drop any of these on `ps3-earth-visualizer.exe` itself, or copy `earth.qrc` next to it before starting.
+You can also drop any of these on `ps3-earth-visualizer.exe` itself, or copy `earth.qrc` next to it before starting. See below for more details on earth.grc.
 
 ### Getting earth.qrc
 
@@ -57,7 +61,9 @@ is still experimental.
 
 ### foobar2000
 
-The Earth can also be a panel in the music player [foobar2000](https://www.foobar2000.org) 2.x, 64-bit version:
+The Earth can also be a panel in the music player which will have track details like the original PS3. Built using [foobar2000](https://www.foobar2000.org) 2.x, 64-bit version:
+
+![Screenshot of PS3 Earth Visualizer in FooBar.](https://github.com/Bassquake/PS3-Earth-Visualizer/blob/master/assets/screenshot-foobar-details.jpg)
 
 1. Double-click `foo_ps3_earth-v<version>.fb2k-component`, and click **OK** in foobar2000's window to restart it.
 2. Choose **View > Visualizations > PS3 Earth**. To have it in the main window instead, turn on
@@ -67,8 +73,7 @@ The Earth can also be a panel in the music player [foobar2000](https://www.fooba
 
 **F** or a double-click switches to fullscreen and back. **S** starts the sequence of 30 shots, **N** skips to the
 next shot, **C** starts the continuous 3 minute flight, or goes back to the shots, and **P** pauses; the right mouse button
-opens a menu with the same. The picture does not react
-to the music yet.
+opens a menu with the same.
 
 **D** stops the camera where it is and lets you move it, and lets it go on again: hold the left mouse button and drag to move around the Earth, and turn the wheel to
 zoom. **U** makes dragging move the sun instead, or the view again.
@@ -85,6 +90,47 @@ shows both again; **Track details** in the menu switches each side by itself. Th
 The PS3's font for this is `SCE-PS3-RD-R-LATIN2.TTF` in `dev_flash\data\font`. If `earth.qrc` is still in its place in an unpacked
 firmware when you choose it, the panel finds the font too. Otherwise choose it with **Track details > Use the PS3's font** in the
 menu; without it, a font of Windows is used.
+
+## Controls
+
+A click with the right mouse button opens a menu with most of these; the ticked ones can be switched off again.
+
+| Key | Does |
+|---|---|
+| **S** | Start the sequence of 30 shots; **N** skips to the next one, also from the free camera |
+| **C** | Start the continuous 3 minute flight, or go back to the shots |
+| **D** | Free camera, from the picture that is on screen, and **D** again to go back. While it is on, dragging with the left button moves the view and with the right button the sun, and the wheel zooms |
+| **U** | In the free camera: the left button moves the sun instead, or the view again |
+| **0** to **9** | Sony's fixed views |
+| **P** | Pause |
+| **L** | Each shot's own look, or the main look |
+| **M** | Show or hide the moon, which is hidden at first |
+| **B** / **E** | Glow / automatic exposure on and off |
+| **F** | Switch between fullscreen and a window |
+| **Esc** | Leave fullscreen; in a window, quit |
+| **I** | Shows/hides track details (FooBar only) |
+
+The program starts in fullscreen; add `--window` to start in a window, and `--free` to start with a view of the whole Earth in the free camera instead of the 30 shots. With `-d`, it starts in a window whose title also shows the scene
+(for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
+
+On Android, tap the picture to show or hide the buttons (**30 Shots** and **Flight** do the same as **S** and **C**). Tap **Drag** first to drag the view or the sun and pinch to zoom; tap **Drag** again to go back to where the shot was. **Settings**, which the app remembers, has
+**Faster** (720 lines) or **Sharper** (1080 lines, slower), and **Moon**, which is hidden at first. **Quit** is there too.
+
+In the VR app, point at the panel and pull the trigger to press a button. **A** or **X** goes to the next shot, and **B** or **Y** shows or
+hides the panel. After you press **Drag**, the left stick zooms in and out (up and down) and goes around the Earth sideways, and the right stick moves you around the Earth in any direction. **Move sun** makes both sticks move the sun instead. Press **Drag** again to go back to where the shot was.
+
+**Settings** on the panel has these, which the app remembers:
+
+| Setting | Does |
+|---|---|
+| **Refresh rate** | Any rate that the headset offers; 72 Hz at first |
+| **Render scale** | 75% to 150% of the size the headset recommends; more is sharper and slower; 125% at first |
+| **Anti-aliasing** | Off, FXAA or FXAA strong: smooths jagged edges, such as Earth's bright rim; off at first |
+| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Sticks** opens a page where each stick's X (left and right) and Y (up and down) can be inverted. **Quit** closes the app |
+
+# Build instructions below
+_Ignore if just using my Releases._
+
 ## Build on Windows
 
 **1. Get the tools.** Unpack these into a folder called `toolchain` inside the project, keeping the folder names:
@@ -164,42 +210,6 @@ cmake --build --preset linux
 
 The program is `build/linux/bin/ps3-earth-visualizer`. It needs a Vulkan driver. `cpack --preset linux` makes a tar.gz,
 without the files made from `earth.qrc`.
-
-## Controls
-
-A click with the right mouse button opens a menu with most of these; the ticked ones can be switched off again.
-
-| Key | Does |
-|---|---|
-| **S** | Start the sequence of 30 shots; **N** skips to the next one, also from the free camera |
-| **C** | Start the continuous 3 minute flight, or go back to the shots |
-| **D** | Free camera, from the picture that is on screen, and **D** again to go back. While it is on, dragging with the left button moves the view and with the right button the sun, and the wheel zooms |
-| **U** | In the free camera: the left button moves the sun instead, or the view again |
-| **0** to **9** | Sony's fixed views |
-| **P** | Pause |
-| **L** | Each shot's own look, or the main look |
-| **M** | Show or hide the moon, which is hidden at first |
-| **B** / **E** | Glow / automatic exposure on and off |
-| **F** | Switch between fullscreen and a window |
-| **Esc** | Leave fullscreen; in a window, quit |
-
-The program starts in fullscreen; add `--window` to start in a window, and `--free` to start with a view of the whole Earth in the free camera instead of the 30 shots. With `-d`, it starts in a window whose title also shows the scene
-(for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
-
-On Android, tap the picture to show or hide the buttons (**30 Shots** and **Flight** do the same as **S** and **C**). Tap **Drag** first to drag the view or the sun and pinch to zoom; tap **Drag** again to go back to where the shot was. **Settings**, which the app remembers, has
-**Faster** (720 lines) or **Sharper** (1080 lines, slower), and **Moon**, which is hidden at first. **Quit** is there too.
-
-In the VR app, point at the panel and pull the trigger to press a button. **A** or **X** goes to the next shot, and **B** or **Y** shows or
-hides the panel. After you press **Drag**, the left stick zooms in and out (up and down) and goes around the Earth sideways, and the right stick moves you around the Earth in any direction. **Move sun** makes both sticks move the sun instead. Press **Drag** again to go back to where the shot was.
-
-**Settings** on the panel has these, which the app remembers:
-
-| Setting | Does |
-|---|---|
-| **Refresh rate** | Any rate that the headset offers; 72 Hz at first |
-| **Render scale** | 75% to 150% of the size the headset recommends; more is sharper and slower; 125% at first |
-| **Anti-aliasing** | Off, FXAA or FXAA strong: smooths jagged edges, such as Earth's bright rim; off at first |
-| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Sticks** opens a page where each stick's X (left and right) and Y (up and down) can be inverted. **Quit** closes the app |
 
 ## Status
 

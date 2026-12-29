@@ -1,6 +1,6 @@
 // Test program: draws the globe with the converted PS3 shaders CubeEarthLayer (surface, clouds, specular),
 // atm (atmosphere halo), TiledStars, Sun, Moon and the bloom shaders in glutils, used unmodified, through SDL's GPU API
-// (Vulkan or Direct3D 12).
+// (Vulkan, Direct3D 12 or Metal).
 //
 // The PS3 computed some shader inputs at runtime, so they are not in earth.qrc and are recreated here:
 //   - in-scattering and extinction lookups (single Rayleigh scattering, using ATM.mnu and the two tables that
@@ -41,6 +41,9 @@
 #endif
 
 #include "pack.h"
+#ifdef EARTH_METAL
+#include "metal.h"
+#endif
 
 // ---- maths ----
 
@@ -409,6 +412,9 @@ struct Gpu
         SDL_PropertiesID p = SDL_CreateProperties();
         SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_SPIRV_BOOLEAN, true);
         SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_DXIL_BOOLEAN, true);
+#ifdef EARTH_METAL
+        SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_SHADERS_MSL_BOOLEAN, true);
+#endif
         SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_DEBUGMODE_BOOLEAN, debug);
         // These are not needed here, and asking for them would rule out some mobile and Arm GPUs.
         SDL_SetBooleanProperty(p, SDL_PROP_GPU_DEVICE_CREATE_FEATURE_CLIP_DISTANCE_BOOLEAN, false);
@@ -540,7 +546,7 @@ struct Gpu
         return buffers.back();
     }
 
-    // Reads name.spv or name.dxil, whichever the driver takes, and name.layout.
+    // Reads name.spv or name.dxil, whichever the driver takes, and name.layout. For Metal it converts name.spv.
     Shader loadShader(const std::string& name, SDL_GPUShaderStage stage)
     {
         Shader s;
@@ -559,14 +565,26 @@ struct Gpu
         }
         s.uniforms.data.resize(slots * 16);
 
-        bool spirv = SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_SPIRV;
-        std::string code = readFile(place(name + (spirv ? ".spv" : ".dxil")));
-        if (spirv) declareNoDepth(code);
+        const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
+        const bool spirv = formats & SDL_GPU_SHADERFORMAT_SPIRV;
+        bool metal = false;
+#ifdef EARTH_METAL
+        metal = !spirv && (formats & SDL_GPU_SHADERFORMAT_MSL);
+#endif
+        std::string code = readFile(place(name + (spirv || metal ? ".spv" : ".dxil")));
+        if (spirv || metal) declareNoDepth(code);
+#ifdef EARTH_METAL
+        if (metal)
+        {
+            try { code = toMetal(code, stage == SDL_GPU_SHADERSTAGE_VERTEX); }
+            catch (const std::exception& e) { throw std::runtime_error(name + ": " + e.what()); }
+        }
+#endif
         SDL_GPUShaderCreateInfo i{};
         i.code = reinterpret_cast<const Uint8*>(code.data());
         i.code_size = code.size();
-        i.entrypoint = "main";
-        i.format = spirv ? SDL_GPU_SHADERFORMAT_SPIRV : SDL_GPU_SHADERFORMAT_DXIL;
+        i.entrypoint = metal ? "main0" : "main";
+        i.format = spirv ? SDL_GPU_SHADERFORMAT_SPIRV : metal ? SDL_GPU_SHADERFORMAT_MSL : SDL_GPU_SHADERFORMAT_DXIL;
         i.stage = stage;
         i.num_samplers = Uint32(s.samplers.size());
         i.num_uniform_buffers = slots > 0;
@@ -2809,7 +2827,56 @@ bool measuring = false;   // --measure without --eyes: log the frame rate every 
 #include "vr.h"
 #endif
 
-// On a phone or headset: asks for the file that the Windows version saves, until there is one. False if the user quits.
+void showSetup(Overlay& overlay, int w, int h, const std::string& problem)
+{
+#ifdef SDL_PLATFORM_ANDROID
+    const char *copy = "2. Copy the file it saves to this device.", *choose = "3. Choose that file here.";
+#else
+    const char *copy = "2. Copy the file it saves to this computer.", *choose = "3. Choose that file here, or drop it on this window.";
+#endif
+    overlay.resize(w, h);
+    overlay.lines = { AppName, "", "", "This app needs files from your own PS3 firmware.", "",
+                      "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android...\".", copy,
+                      choose, "", "", problem.empty() ? "" : "!" + problem };
+    overlay.setButtons({ { 0, "Choose file" } });
+}
+
+// For --check: tries every shader there is, and saves a picture of the setup screen. This needs none of Sony's files, so it
+// shows on any computer whether drawing works.
+void checkDrawing(Gpu& gpu, const std::string& path, int w, int h)
+{
+    int tried = 0;
+    for (const std::string& folder : { ownRoot, root })
+    {
+        int count = 0;
+        char** names = folder.empty() ? nullptr : SDL_GlobDirectory(folder.substr(0, folder.size() - 1).c_str(), nullptr, 0, &count);
+        std::string problem;
+        for (int i = 0; i < count && problem.empty(); i++)
+        {
+            std::string name = names[i];
+            for (char& c : name) if (c == '\\') c = '/';
+            if (name.rfind("shaders/", 0) != 0 || name.size() < 7 || name.compare(name.size() - 7, 7, ".layout") != 0) continue;
+            if (folder == root && !ownRoot.empty() && pack::own(name)) continue;
+            name.resize(name.size() - 7);   // without .layout
+            const bool vertex = name.size() > 5 && name.compare(name.size() - 5, 5, ".vert") == 0;
+            try { SDL_ReleaseGPUShader(gpu.device, gpu.loadShader(name, vertex ? SDL_GPU_SHADERSTAGE_VERTEX : SDL_GPU_SHADERSTAGE_FRAGMENT).handle); tried++; }
+            catch (const std::exception& e) { problem = e.what(); }
+        }
+        SDL_free(names);
+        if (!problem.empty()) throw std::runtime_error(problem);
+    }
+    if (!tried) throw std::runtime_error("there are no shaders");
+    const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
+    Overlay overlay(gpu, format);
+    showSetup(overlay, w, h, "");
+    gpu.textures.push_back(gpu.createTexture(w, h, format, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET));
+    SDL_GPUCommandBuffer* cmd = check(SDL_AcquireGPUCommandBuffer(gpu.device));
+    overlay.draw(cmd, gpu.textures.back(), -1, true);
+    saveScreenshot(gpu, cmd, gpu.textures.back(), path, w, h);
+    SDL_Log("%d shaders work with %s", tried, SDL_GetGPUDeviceDriver(gpu.device));
+}
+
+// On a phone, headset or Mac: asks for the file that the Windows version saves, until there is one. False if the user quits.
 bool touchSetup(Gpu& gpu, SDL_Window* window, Overlay& overlay, Touch& touch, Background& background)
 {
     if (exists(root + pack::LastFile)) return true;
@@ -2835,7 +2902,7 @@ bool touchSetup(Gpu& gpu, SDL_Window* window, Overlay& overlay, Touch& touch, Ba
         SDL_Event e;
         while (SDL_PollEvent(&e))
         {
-            if (e.type == SDL_EVENT_QUIT) return false;
+            if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_ESCAPE)) return false;
             if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) path = e.drop.data;
             if (e.type == chosen)
             {
@@ -2860,11 +2927,7 @@ bool touchSetup(Gpu& gpu, SDL_Window* window, Overlay& overlay, Touch& touch, Ba
         nextPicture(gpu, window, cmd, target, w, h);
         if (target)
         {
-            overlay.resize(w, h);
-            overlay.lines = { AppName, "", "", "This app needs files from your own PS3 firmware.", "",
-                              "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android...\".", "2. Copy the file it saves to this device.",
-                              "3. Choose that file here.", "", "", problem.empty() ? "" : "!" + problem };
-            overlay.setButtons({ { 0, "Choose file" } });
+            showSetup(overlay, w, h, problem);
             overlay.draw(cmd, target, touch.pressed, true);
         }
         check(SDL_SubmitGPUCommandBuffer(cmd));
@@ -2878,7 +2941,8 @@ int run(int argc, char** argv)
     State::Mode start = State::Free;   // what to play first, and from which shot
     bool freeFirst = false;            // start in the free camera instead of the show
     int firstShot = 0;
-    std::string screenshot, driver, given, packTo;
+    std::string screenshot, driver, given, packTo, checkTo;
+    bool fromDat = false;       // get Sony's files from the .dat file that the Windows version saves
     int maxHeight = 0;          // draw with at most this many lines, and enlarge that; 0 for no limit
     bool touch = false;         // the controls for phones and headsets
     [[maybe_unused]] bool drawnMenu = false;     // the menu that other systems than Windows have
@@ -2898,6 +2962,15 @@ int run(int argc, char** argv)
 #else
     root = std::string(SDL_GetBasePath()) + "data/";
     fullscreen = true;
+#endif
+#ifdef SDL_PLATFORM_MACOS   // nothing may change inside an app, so Sony's files go to the user's Library folder
+    ownRoot = root;
+    char* library = check(SDL_GetPrefPath("", "PS3 Earth Visualizer"));
+    root = std::string(library) + "data/";
+    SDL_free(library);
+    fromDat = true;
+    maxHeight = 1800;       // the sharpest screens have many more pixels than are worth drawing
+    SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "1");
 #endif
     std::vector<std::string> options(argv + std::min(argc, 1), argv + argc);
 #ifdef SDL_PLATFORM_ANDROID
@@ -2950,6 +3023,17 @@ int run(int argc, char** argv)
         else if (a == "--height") maxHeight = std::max(0, std::stoi(next()));
         else if (a == "--touch") touch = true;        // to try them on a PC
         else if (a == "--drawn-menu") drawnMenu = true;   // to try it on Windows
+        else if (a == "--from-dat") { fromDat = true; ownRoot = std::string(SDL_GetBasePath()) + "data/"; }   // as on a Mac; with --root
+        else if (a == "--check") checkTo = next();    // try the shaders, save a picture of the setup screen and quit
+#ifdef EARTH_METAL
+        else if (a == "--metal")                      // write a .spv file, given first, as a shader for Metal, and quit
+        {
+            const std::string from = next(), to = next();
+            const std::string text = toMetal(readFile(from), from.find(".vert.") != std::string::npos);
+            check(SDL_SaveFile(to.c_str(), text.data(), text.size()));
+            return 0;
+        }
+#endif
         else if (a == "--pack") packTo = next();      // save the file for Android and quit
         else if (a == "--measure") measure = true;    // log how long each step of drawing takes, and quit
         else if (a == "--detail") detail = std::clamp(std::stof(next()), 0.3f, 1.5f);
@@ -2967,7 +3051,7 @@ int run(int argc, char** argv)
     if (info && std::find(options.begin(), options.end(), "--fullscreen") == options.end()) fullscreen = false;   // to see the title
 
     SDL_SetAppMetadata("PS3 Earth Visualizer", EARTH_VERSION, "ps3-earth");
-    if (!screenshot.empty() || !packTo.empty() || (eyes && measure)) touch = false;
+    if (!screenshot.empty() || !packTo.empty() || !checkTo.empty() || (eyes && measure)) touch = false;
     if (touch)
     {
         if (start == State::Free) start = State::Show;
@@ -2976,7 +3060,21 @@ int run(int argc, char** argv)
         SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     }
     if (!SDL_Init(SDL_INIT_VIDEO)) throw std::runtime_error(SDL_GetError());
-    if (!touch && !prepareData(given, screenshot.empty() && packTo.empty())) return 0;
+    if (!checkTo.empty())
+    {
+        Gpu gpu;
+        gpu.init(driver, debug);
+        checkDrawing(gpu, checkTo, w, h);
+        return 0;
+    }
+    bool setup = touch;         // ask for the .dat file in the window
+    if (fromDat && !touch)
+    {
+        if (!given.empty()) pack::unpack(given, root);
+        setup = !exists(root + pack::LastFile);
+        if (setup && (!screenshot.empty() || !packTo.empty() || measure)) throw std::runtime_error(std::string("Give ") + PackName + " from the Windows version first.");
+    }
+    else if (!touch && !prepareData(given, screenshot.empty() && packTo.empty())) return 0;
     if (!packTo.empty())
     {
         pack::save(root, packTo);
@@ -3011,7 +3109,7 @@ int run(int argc, char** argv)
         return 0;
     }
 #else
-    if (!touch && !eyes) begin();   // or else once the files are there
+    if (!setup && !eyes) begin();   // or else once the files are there
     Gpu gpu;
 #endif
 #ifdef EARTH_VR
@@ -3050,8 +3148,13 @@ int run(int argc, char** argv)
         return 0;
     }
 
-    SDL_Window* window = check(SDL_CreateWindow(AppName, 1280, 720, SDL_WINDOW_RESIZABLE | (fullscreen ? SDL_WINDOW_FULLSCREEN : 0)));
-#if !defined(_WIN32) && !defined(SDL_PLATFORM_ANDROID)   // Windows takes the icon from the program itself, in the size it needs
+    SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE;
+    if (fullscreen && !(setup && !touch)) flags |= SDL_WINDOW_FULLSCREEN;   // choosing a file is easier in a window
+#ifdef SDL_PLATFORM_MACOS
+    flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
+    SDL_Window* window = check(SDL_CreateWindow(AppName, 1280, 720, flags));
+#if !defined(_WIN32) && !defined(SDL_PLATFORM_ANDROID) && !defined(SDL_PLATFORM_MACOS)   // the others take the icon from the program itself, in the size they need
     SDL_Surface* icon = loadSurface(root + "icon.png");
     if (!SDL_SetWindowIcon(window, icon)) SDL_Log("no window icon: %s", SDL_GetError());   // not every desktop has them
     SDL_DestroySurface(icon);
@@ -3069,10 +3172,13 @@ int run(int argc, char** argv)
     Overlay overlay(gpu, format);
     Touch fingers;
     Background background(gpu, window, fingers);
-    if (touch)
+    if (setup)
     {
         if (!touchSetup(gpu, window, overlay, fingers, background)) return 0;
         begin();
+    }
+    if (touch)
+    {
         // What the user chose before. Those that were given when the app was started count more.
         std::ifstream in(touchSettings);
         std::string what;
@@ -3441,7 +3547,7 @@ int main(int argc, char** argv)
         SDL_Log("%s", e.what());
         // A box would hang a scripted run, so screenshots only log the error.
         bool scripted = false;
-        for (int i = 1; i < argc; i++) scripted |= std::strcmp(argv[i], "--screenshot") == 0 || std::strcmp(argv[i], "--pack") == 0;
+        for (int i = 1; i < argc; i++) scripted |= std::strcmp(argv[i], "--screenshot") == 0 || std::strcmp(argv[i], "--pack") == 0 || std::strcmp(argv[i], "--check") == 0 || std::strcmp(argv[i], "--metal") == 0;
         if (!scripted) SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, AppName, e.what(), nullptr);
         return 1;
     }

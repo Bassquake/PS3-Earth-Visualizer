@@ -1,0 +1,62 @@
+# Builds the Mac app on one of GitHub's Macs. To start it: the Actions tab, "Mac app", Run workflow. The finished app is then
+# at the bottom of that run's page, under Artifacts. None of Sony's files are needed for it, or are in it.
+name: Mac app
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          cmake --preset macos
+          cmake --build --preset macos --parallel
+
+      - name: Try the shaders with Metal
+        run: ctest --preset macos
+
+      - name: Package
+        run: cpack --preset macos
+
+      - name: Check the package
+        run: |
+          mkdir check
+          ditto -x -k build/macos/ps3-earth-v*-macos-universal.zip check
+          app=$(find check -name '*.app' -maxdepth 2)
+          codesign --verify --deep --strict --verbose=2 "$app"
+          lipo "$app/Contents/MacOS/PS3 Earth Visualizer" -verify_arch arm64 x86_64
+          plutil -lint "$app/Contents/Info.plist"
+          otool -L "$app/Contents/MacOS/PS3 Earth Visualizer"
+          find check -type f
+          # Nothing that was made from earth.qrc may be in there.
+          if find check -type f | grep -E '/(textures|camera|lib)/|\.(qrc|dat|path|dump)$'; then exit 1; fi
+
+      # GitHub's Mac has an Apple chip and runs this part in translation, which may not support drawing.
+      - name: Try the Intel half
+        continue-on-error: true
+        run: |
+          app=$(find check -name '*.app' -maxdepth 2)
+          arch -x86_64 "$app/Contents/MacOS/PS3 Earth Visualizer" --check build/macos/render-intel.png
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ps3-earth-macos
+          path: build/macos/ps3-earth-v*-macos-universal.zip
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-pictures
+          path: build/macos/render*.png
+          if-no-files-found: ignore

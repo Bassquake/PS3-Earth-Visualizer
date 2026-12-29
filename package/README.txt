@@ -34,7 +34,17 @@ Linux
 The files can only be prepared on Windows for now. Start the Windows version there once, as above, then copy its data
 folder over the one here. It is the same for every processor. The program needs a Vulkan driver.
 
-Please do not share the data folder after this: it then contains Sony's files.
+Mac
+---
+1. On a Windows PC, start the Windows version, click it with the right mouse button and choose Save .dat file for Android.
+   The Mac app uses the same file. Copy it to the Mac.
+2. Open PS3 Earth Visualizer. macOS stops it the first time, because it is not signed by a registered developer: go to
+   System Settings, Privacy & Security, scroll down and click Open Anyway.
+3. Click Choose file and pick the .dat file, or drop it on the window. This is only needed once.
+
+A click with two fingers, or with Control held down, opens the menu.
+
+Please do not share the .dat file. On Windows and Linux, please do not share the data folder after this: it then contains Sony's files.
 
 
 Keys

@@ -2,8 +2,8 @@
 
 ![Screenshot of PS3 Earth Visualizer.](https://github.com/Bassquake/PS3-Earth-Visualizer/blob/master/assets/screenshot-windows.jpg)
 
-A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, to Android, and as a panel for foobar2000. It uses Sony's own shaders,
-converted for Vulkan and Direct3D 12, and Sony's camera paths and settings.
+A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, to Macs, to Android, and as a panel for foobar2000. It uses Sony's own shaders,
+converted for Vulkan, Direct3D 12 and Metal, and Sony's camera paths and settings.
 
 This is an unofficial project and is not connected with Sony. 
 
@@ -33,6 +33,20 @@ The program is not signed, so Windows may say that it protected your PC: click *
 
 On Linux the files cannot be prepared yet. Do the steps above on a Windows PC, then copy the `data` folder it made over
 the one in the Linux package.
+
+### Mac
+
+One app for Macs with an Intel or Apple chip, with macOS 11 or later. It is new and experimental.
+
+1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android...**.
+   The Mac app uses the same file. Please do not share it.
+2. Copy that file to the Mac, and unpack the Mac zip there. Move **PS3 Earth Visualizer** to **Applications** if you like.
+3. Open the app. It is not signed by a registered developer, so macOS stops it the first time. Go to
+   **System Settings > Privacy & Security**, scroll down and click **Open Anyway**.
+4. Click **Choose file** and pick `ps3-earth-android.dat`, or drop it on the window. This is only needed once.
+
+The files are kept in `Library/Application Support/PS3 Earth Visualizer` in your home folder. The keys are the same as on Windows, and a
+click with two fingers, or with **Control** held down, opens the menu.
 
 ### Android phones and headsets
 
@@ -91,8 +105,21 @@ The PS3's font for this is `SCE-PS3-RD-R-LATIN2.TTF` in `dev_flash\data\font`. I
 firmware when you choose it, the panel finds the font too. Otherwise choose it with **Track details > Use the PS3's font** in the
 menu; without it, a font of Windows is used.
 
-## Controls
+## Build for Mac
 
+The easiest way needs no Mac: in your copy of this repository on GitHub, open **Actions > Mac app** and click **Run workflow**. The finished
+app is on the page of that run, under **Artifacts**. On a Mac with CMake 3.25 or later and Xcode's command line tools:
+
+```bash
+cmake --preset macos
+cmake --build --preset macos
+```
+
+The result is `build/macos/bin/PS3 Earth Visualizer.app`, and `cpack --preset macos` makes a zip of it. This needs none of the files made from
+`earth.qrc`, and the app has none of them. It uses [SPIRV-Cross](https://github.com/KhronosGroup/SPIRV-Cross), which is downloaded
+automatically, to convert the shaders for Metal when it starts.
+
+## Controls
 A click with the right mouse button opens a menu with most of these; the ticked ones can be switched off again.
 
 | Key | Does |
@@ -214,7 +241,7 @@ without the files made from `earth.qrc`.
 ## Status
 
 Tested on Windows x64 and Linux x64. Linux arm64 has only been run under emulation, and Windows arm64 builds but has not
-been run. The Android app has been run on a Galaxy S7 with Android 8, at 30 to 40 frames per second, in the
+been run. The Mac version is new and has not been tried by hand on a Mac yet. The Android app has been run on a Galaxy S7 with Android 8, at 30 to 40 frames per second, in the
 emulator, and in a window on a Quest 3. The VR app runs at 72 frames per second on a Quest 3 in all 30 shots; it
 has not been run on a Pico. The foobar2000 panel has been tested in
 foobar2000 2.26.5 on Windows x64, in a window of its own and in fullscreen. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments

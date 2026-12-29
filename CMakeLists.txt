@@ -1,4 +1,4 @@
-# Builds ps3-earth-visualizer for Windows and Linux on x64 and arm64.
+# Builds ps3-earth-visualizer for Windows and Linux on x64 and arm64, and for Macs.
 #
 # First, on Windows: extract_qrc.ps1, convert_shaders.ps1, compile_shaders.ps1 and prepare_textures.ps1 create
 # shaders/ and textures/ from earth.qrc. Both folders work on every platform, so for Linux just copy them over.
@@ -6,6 +6,9 @@
 #   Windows:  build.ps1 [-Arch x64|arm64]     (uses the portable tools in toolchain/)
 #   Linux:    cmake --preset linux && cmake --build --preset linux
 #             (linux-arm64 instead of linux builds for arm64 on an x64 machine; see cmake/linux-arm64.cmake)
+#   macOS:    cmake --preset macos && cmake --build --preset macos
+#             (one app for Intel and Apple Silicon. It needs Xcode's command line tools, and no files from earth.qrc:
+#             the user gives those to the app. .github/workflows/macos.yml does this on GitHub.)
 #   Android:  build_android.ps1               (on Windows, with the SDK and NDK from Android Studio)
 #   cpack --preset <name> then makes a zip or tar.gz that runs from any folder.
 #
@@ -27,6 +30,13 @@ endif()
 # ---- SDL ----
 
 option(EARTH_SYSTEM_SDL "Use an installed SDL3 when there is one" ON)
+if(APPLE)
+    set(metal ON)
+    set(EARTH_SYSTEM_SDL OFF)   # built in, so that the app needs nothing else
+else()
+    set(metal OFF)
+endif()
+option(EARTH_METAL "Convert shaders for Metal. Only Macs draw with it, but --metal can show the result anywhere" ${metal})
 option(EARTH_VR "Build the version for VR headsets (Android only; see build_android.ps1 -Vr)" OFF)
 set(SDL_RELEASE 3.4.22)
 set(SDL_HASH a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8)
@@ -48,13 +58,36 @@ else()
         set(archive "https://github.com/libsdl-org/SDL/releases/download/${SDL_TAG}/SDL3-${SDL_RELEASE}.zip")
     endif()
     message(STATUS "Building SDL from ${archive}")
-    set(SDL_SHARED ON CACHE BOOL "" FORCE)
-    set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    if(APPLE)
+        set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+        set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    else()
+        set(SDL_SHARED ON CACHE BOOL "" FORCE)
+        set(SDL_STATIC OFF CACHE BOOL "" FORCE)
+    endif()
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
     include(FetchContent)
     FetchContent_Declare(SDL3 URL "${archive}"
         URL_HASH SHA256=${SDL_HASH})
     FetchContent_MakeAvailable(SDL3)
+endif()
+
+# ---- SPIRV-Cross, which converts the shaders for Metal ----
+
+if(EARTH_METAL)
+    set(tag vulkan-sdk-1.4.370.0)
+    set(archive "${CMAKE_SOURCE_DIR}/toolchain/SPIRV-Cross-${tag}.tar.gz")
+    if(NOT EXISTS "${archive}")
+        set(archive "https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/${tag}.tar.gz")
+    endif()
+    foreach(part CLI ENABLE_TESTS ENABLE_HLSL ENABLE_CPP ENABLE_REFLECT ENABLE_C_API ENABLE_UTIL)
+        set(SPIRV_CROSS_${part} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    set(SPIRV_CROSS_SKIP_INSTALL ON CACHE BOOL "" FORCE)
+    include(FetchContent)
+    FetchContent_Declare(spirv_cross URL "${archive}" SYSTEM
+        URL_HASH SHA256=b18cbcbc564ba21853e2d77956de949157cf70cf50928a7f97a5287e70494093)
+    FetchContent_MakeAvailable(spirv_cross)
 endif()
 
 # ---- the program ----
@@ -74,7 +107,15 @@ if(WIN32)   # the icon and version that Explorer shows
     set_source_files_properties("${CMAKE_CURRENT_BINARY_DIR}/globe.rc" PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/src/icon.ico")
 endif()
 target_compile_features(globe PRIVATE cxx_std_17)
-target_link_libraries(globe PRIVATE SDL3::SDL3-shared)
+if(APPLE)
+    target_link_libraries(globe PRIVATE SDL3::SDL3-static)
+else()
+    target_link_libraries(globe PRIVATE SDL3::SDL3-shared)
+endif()
+if(EARTH_METAL)
+    target_compile_definitions(globe PRIVATE EARTH_METAL)
+    target_link_libraries(globe PRIVATE spirv-cross-msl)
+endif()
 # Everything sits in one folder, which can be moved or copied as a whole.
 set_target_properties(globe PROPERTIES
     OUTPUT_NAME ps3-earth-visualizer   # the program's file name
@@ -82,6 +123,23 @@ set_target_properties(globe PROPERTIES
     WIN32_EXECUTABLE ON
     RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_BINARY_DIR}/bin>"
     INSTALL_RPATH "$ORIGIN")
+if(APPLE)   # an app with everything inside
+    set(app "${CMAKE_BINARY_DIR}/bin/PS3 Earth Visualizer.app")
+    target_sources(globe PRIVATE src/icon.icns)
+    set_source_files_properties(src/icon.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(globe PROPERTIES
+        OUTPUT_NAME "PS3 Earth Visualizer"
+        INSTALL_RPATH ""
+        MACOSX_BUNDLE ON
+        MACOSX_BUNDLE_BUNDLE_NAME "PS3 Earth Visualizer"
+        MACOSX_BUNDLE_GUI_IDENTIFIER com.bassquake.ps3earth
+        MACOSX_BUNDLE_BUNDLE_VERSION ${PROJECT_VERSION}
+        MACOSX_BUNDLE_SHORT_VERSION_STRING ${PROJECT_VERSION}
+        MACOSX_BUNDLE_ICON_FILE icon.icns
+        MACOSX_BUNDLE_INFO_PLIST "${CMAKE_SOURCE_DIR}/package/Info.plist.in")
+    # Apple Silicon only starts signed programs. This signature says nothing about who made it.
+    add_custom_command(TARGET globe POST_BUILD COMMAND codesign --force --sign - "${app}" VERBATIM)
+endif()
 if(MSVC)
     target_compile_options(globe PRIVATE /W4 /utf-8)
 else()
@@ -116,6 +174,9 @@ endif()
 # ---- shaders and textures, copied to data/ next to the program ----
 
 set(data "${CMAKE_BINARY_DIR}/bin/data")
+if(APPLE)
+    set(data "${app}/Contents/Resources/data")
+endif()
 set(data_files)
 set(sony_files)   # those made from earth.qrc. They are never packaged: setup.ps1 makes them on the user's PC.
 set(own_files)
@@ -163,6 +224,8 @@ foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCo
     set(folder "${CMAKE_SOURCE_DIR}/shaders")
     if(shader MATCHES "^(tone|exposure|ui|bright|merge|stars)$")
         set(folder "${CMAKE_SOURCE_DIR}/src/shaders")
+    elseif(APPLE)
+        continue()   # the user gives Sony's files to the app
     endif()
     foreach(stage vert frag)
         set(name "${shader}.${stage}")
@@ -196,6 +259,7 @@ foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCo
     endforeach()
 endforeach()
 
+if(NOT APPLE)
 foreach(layer ground_cm specular clouds)
     foreach(face RANGE 5)
         stage_file("${CMAKE_SOURCE_DIR}/textures/${layer}_${face}.png" "textures/${layer}_${face}.png")
@@ -213,6 +277,7 @@ foreach(file stars.png sun_disc.png optical_depth.dump ground_light.dump)
     stage_file("${CMAKE_SOURCE_DIR}/textures/${file}" "textures/${file}")
 endforeach()
 stage_file("${CMAKE_SOURCE_DIR}/src/icon.png" "icon.png")   # the window's icon on Linux
+endif()
 add_custom_target(data ALL DEPENDS ${data_files})
 add_dependencies(globe data)
 
@@ -220,16 +285,25 @@ add_dependencies(globe data)
 
 include(CTest)
 if(BUILD_TESTING)
-    # Draws one frame off screen; needs a working Vulkan or Direct3D 12 driver.
-    add_test(NAME render COMMAND globe --debug --screenshot "${CMAKE_BINARY_DIR}/render.png")
+    # Draws one frame off screen; needs a working Vulkan or Direct3D 12 driver. On a Mac it is the setup screen, with Metal.
+    if(APPLE)
+        add_test(NAME render COMMAND globe --debug --check "${CMAKE_BINARY_DIR}/render.png")
+    else()
+        add_test(NAME render COMMAND globe --debug --screenshot "${CMAKE_BINARY_DIR}/render.png")
+    endif()
     set_tests_properties(render PROPERTIES TIMEOUT 60 ENVIRONMENT "SDL_ASSERT=abort")
 endif()
 
-install(TARGETS globe RUNTIME DESTINATION . COMPONENT globe)
-foreach(file ${own_files})   # not the files from earth.qrc
-    cmake_path(GET file PARENT_PATH folder)
-    install(FILES "${data}/${file}" DESTINATION "data/${folder}" COMPONENT globe)
-endforeach()
+if(APPLE)
+    # Copied as it is, because any change would break its signature.
+    install(DIRECTORY "${app}" DESTINATION . USE_SOURCE_PERMISSIONS COMPONENT globe)
+else()
+    install(TARGETS globe RUNTIME DESTINATION . COMPONENT globe)
+    foreach(file ${own_files})   # not the files from earth.qrc
+        cmake_path(GET file PARENT_PATH folder)
+        install(FILES "${data}/${file}" DESTINATION "data/${folder}" COMPONENT globe)
+    endforeach()
+endif()
 list(JOIN sony_files "\n" text)
 file(WRITE "${CMAKE_BINARY_DIR}/files.txt" "${text}\n")
 configure_file(package/README.txt README.txt @ONLY)
@@ -240,6 +314,9 @@ if(sdl_license)
     list(GET sdl_license 0 sdl_license)
     install(FILES "${sdl_license}" DESTINATION licenses RENAME SDL3.txt COMPONENT globe)
 endif()
+if(EARTH_METAL)
+    install(FILES "${spirv_cross_SOURCE_DIR}/LICENSE" DESTINATION licenses RENAME SPIRV-Cross.txt COMPONENT globe)
+endif()
 if(MINGW)
     install(FILES "${llvm}/LICENSE.TXT" DESTINATION licenses RENAME LLVM-runtime.txt COMPONENT globe)
     install(FILES "${llvm}/${triple}/share/mingw32/COPYING.MinGW-w64-runtime.txt" "${llvm}/${triple}/share/mingw32/COPYING.winpthreads.txt"
@@ -247,7 +324,7 @@ if(MINGW)
 endif()
 if(WIN32)
     install(FILES $<TARGET_RUNTIME_DLLS:globe> DESTINATION . COMPONENT globe)
-elseif(TARGET SDL3-shared)   # built here rather than installed on the system
+elseif(TARGET SDL3-shared AND NOT APPLE)   # built here rather than installed on the system
     install(TARGETS SDL3-shared LIBRARY DESTINATION . NAMELINK_SKIP COMPONENT globe)
 endif()
 
@@ -272,8 +349,12 @@ if(WIN32)   # what setup.ps1 needs. dxil.dll is left out: its license is stricte
         message(WARNING "toolchain/ has no dxc-*: a package made now cannot prepare the files from earth.qrc")
     endif()
 endif()
+if(APPLE)
+    set(system macos)
+    set(arch universal)
+endif()
 set(CPACK_PACKAGE_FILE_NAME "ps3-earth-v${PROJECT_VERSION}-${system}-${arch}")
-if(WIN32)
+if(WIN32 OR APPLE)
     set(CPACK_GENERATOR ZIP)
 else()
     set(CPACK_GENERATOR TGZ)

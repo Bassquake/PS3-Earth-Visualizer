@@ -1,0 +1,25 @@
+// CMake fills in the version from CMakeLists.txt.
+#include <winver.h>
+
+1 VERSIONINFO
+FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,0,0
+PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,0,0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_DLL
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "PS3 Earth for foobar2000"
+            VALUE "FileVersion", "@PROJECT_VERSION@"
+            VALUE "OriginalFilename", "foo_ps3_earth.dll"
+            VALUE "ProductName", "PS3 Earth for foobar2000"
+            VALUE "ProductVersion", "v@PROJECT_VERSION@"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END

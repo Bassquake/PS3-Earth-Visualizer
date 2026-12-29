@@ -39,18 +39,23 @@ Please do not share the data folder after this: it then contains Sony's files.
 
 Keys
 ----
+A click with the right mouse button opens a menu with most of these. It can also save the .dat file that the Android app
+asks for, which has Sony's files in it, so do not share it.
+
 S           play the show (30 shots); N skips to the next one
-C           play the main camera path
-O, or drag  free camera; the wheel zooms, and the right button moves the sun
+C           play the continuous 3 minute flight, or go back to the shots
+D           free camera, and D again to go back; while it is on, dragging with the left button moves the view
+            and with the right button the sun, and the wheel zooms
 0 to 9      Sony's fixed views
-Space       pause
+U           in the free camera: the left button moves the sun instead
+M           show or hide the moon
+P           pause
 L           each shot's own look, or the main look
 B, E        glow, automatic exposure on and off
 F           switch between fullscreen and a window
-P           save the file that the Android app asks for (it has Sony's files in it, so do not share it)
 Esc         leave fullscreen; in a window, quit
 
-It starts in fullscreen. Start it with --window for a window, with --show to go straight to the show, or with -d for a
+It starts in fullscreen. Start it with --window for a window, with --free for the free camera instead of the shots, or with -d for a
 window with debug information in its title.
 
 

@@ -26,6 +26,8 @@ struct Overlay
     SDL_FPoint cursor{ -1, -1 };         // from 0 to 1, for a pointer that has no other mark
     SDL_FColor backdrop{ 0.01f, 0.015f, 0.03f, 1 };   // when nothing is behind it, with premultiplied alpha
     bool linear = false;                 // the target turns light into sRGB itself
+    std::function<void(SDL_Renderer*)> paint;   // draws something more, which painted describes
+    std::string painted;
 
     Overlay(Gpu& g, SDL_GPUTextureFormat format) : gpu(g)
     {
@@ -126,6 +128,7 @@ struct Overlay
         for (const Button& b : buttons) now += (b.on ? "|*" : "|") + b.label;
         for (const Label& l : labels) now += "|" + l.text;
         for (const std::string& l : lines) now += "\n" + l;
+        now += painted;
         if (now != drawn)
         {
             drawn = now;
@@ -151,6 +154,7 @@ struct Overlay
                 SDL_RenderDebugText(renderer, std::floor((width - SDL_strlen(text) * 8.0f) / 2), y, text);
                 y += 14;
             }
+            if (paint) paint(renderer);
             if (cursor.x >= 0)
             {
                 const SDL_FRect edge{ px - 3.0f, py - 3.0f, 7, 7 }, dot{ px - 2.0f, py - 2.0f, 5, 5 };

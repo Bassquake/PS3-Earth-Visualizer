@@ -1,6 +1,6 @@
 # PS3 Earth Visualizer
 
-A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, and to Android. It uses Sony's own shaders,
+A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, to Android, and as a panel for foobar2000. It uses Sony's own shaders,
 converted for Vulkan and Direct3D 12, and Sony's camera paths and settings.
 
 This is an unofficial project and is not connected with Sony. Sony's files are not included: you need your own copy of
@@ -35,7 +35,7 @@ the one in the Linux package.
 The app needs Android 8.0 or later and a graphics chip with Vulkan. On a headset it runs in a flat window;
 the separate VR app below shows the Earth in depth all around you.
 
-1. On a Windows PC, start `ps3-earth-visualizer.exe` and press **P**. It saves `ps3-earth-android.dat`, which has everything
+1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android...**. It saves `ps3-earth-android.dat`, which has everything
    that was made from your `earth.qrc`. Please do not share that file.
 2. Copy that file to the device, for example to its Download folder.
 3. Copy the APK to the device and open it there to install it. Android asks you to allow that first. On a headset, install it
@@ -55,6 +55,36 @@ is still experimental.
 3. Choose the file in the app, or copy it to `Android/data/com.bassquake.vr.ps3earth/files` over USB. The app finds it there
    within a few seconds.
 
+### foobar2000
+
+The Earth can also be a panel in the music player [foobar2000](https://www.foobar2000.org) 2.x, 64-bit version:
+
+1. Double-click `foo_ps3_earth-v<version>.fb2k-component`, and click **OK** in foobar2000's window to restart it.
+2. Choose **View > Visualizations > PS3 Earth**. To have it in the main window instead, turn on
+   **View > Layout > Enable layout editing mode**, right-click a place and add **PS3 Earth**.
+3. The first time, click the panel and choose your `earth.qrc`. The files made from it are kept in `ps3-earth-data` in
+   foobar2000's profile folder.
+
+**F** or a double-click switches to fullscreen and back. **S** starts the sequence of 30 shots, **N** skips to the
+next shot, **C** starts the continuous 3 minute flight, or goes back to the shots, and **P** pauses; the right mouse button
+opens a menu with the same. The picture does not react
+to the music yet.
+
+**D** stops the camera where it is and lets you move it, and lets it go on again: hold the left mouse button and drag to move around the Earth, and turn the wheel to
+zoom. **U** makes dragging move the sun instead, or the view again.
+
+The show also goes on to its next shot with each new track; **Next shot when the track changes** in the menu turns that off.
+
+The moon is hidden at first: **M**, or **Show moon** in the menu, shows it wherever it is in the picture.
+
+While music plays, the panel shows the track like the PS3 does: its state, cover, title, artist and album, number, time and
+format. **I** hides the time and details on the right, then also the icons, cover and title on the left, and then
+shows both again; **Track details** in the menu switches each side by itself. The cover is the one inside the music file, or else a picture beside it such as `cover.jpg` or
+`folder.jpg`, or else the one foobar2000 finds.
+
+The PS3's font for this is `SCE-PS3-RD-R-LATIN2.TTF` in `dev_flash\data\font`. If `earth.qrc` is still in its place in an unpacked
+firmware when you choose it, the panel finds the font too. Otherwise choose it with **Track details > Use the PS3's font** in the
+menu; without it, a font of Windows is used.
 ## Build on Windows
 
 **1. Get the tools.** Unpack these into a folder called `toolchain` inside the project, keeping the folder names:
@@ -109,6 +139,17 @@ For the VR app, run `.\build_android.ps1 -Vr`. It makes `build\android\ps3-earth
 needs **Android SDK Platform 36** or later. It uses a preview version of SDL, 3.5.2, and the Khronos OpenXR loader; the other
 builds stay on the stable SDL.
 
+## Build for foobar2000
+
+This needs Visual Studio with **Desktop development with C++**, and the [foobar2000 SDK](https://www.foobar2000.org/SDK), unpacked in a
+folder of its own. Build the Windows version first, then:
+
+```powershell
+.\build_foobar2000.ps1 -Sdk "C:\path\to\foobar2000-SDK"
+```
+
+The result is `build\foobar2000\foo_ps3_earth-v<version>.fb2k-component`, which has none of Sony's files. The script remembers the
+folder of the SDK. The code is in [foobar2000](foobar2000).
 ## Build on Linux
 
 1. Do steps 1 and 2 above on a Windows PC, then copy the whole project folder to Linux, without `build` and `toolchain`.
@@ -126,24 +167,27 @@ without the files made from `earth.qrc`.
 
 ## Controls
 
+A click with the right mouse button opens a menu with most of these; the ticked ones can be switched off again.
+
 | Key | Does |
 |---|---|
-| **S** | Play the show (30 shots); **N** skips to the next one |
-| **C** | Play the main camera path |
-| **O**, or drag with the left button | Free camera; the wheel zooms, and the right button moves the sun |
+| **S** | Start the sequence of 30 shots; **N** skips to the next one, also from the free camera |
+| **C** | Start the continuous 3 minute flight, or go back to the shots |
+| **D** | Free camera, from the picture that is on screen, and **D** again to go back. While it is on, dragging with the left button moves the view and with the right button the sun, and the wheel zooms |
+| **U** | In the free camera: the left button moves the sun instead, or the view again |
 | **0** to **9** | Sony's fixed views |
-| **Space** | Pause |
+| **P** | Pause |
 | **L** | Each shot's own look, or the main look |
+| **M** | Show or hide the moon, which is hidden at first |
 | **B** / **E** | Glow / automatic exposure on and off |
 | **F** | Switch between fullscreen and a window |
-| **P** | Save the file for the Android app |
 | **Esc** | Leave fullscreen; in a window, quit |
 
-The program starts in fullscreen; add `--window` to start in a window, and `--show` to start with the show. With `-d`, it starts in a window whose title also shows the scene
+The program starts in fullscreen; add `--window` to start in a window, and `--free` to start with a view of the whole Earth in the free camera instead of the 30 shots. With `-d`, it starts in a window whose title also shows the scene
 (for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
-On Android, tap the picture to show or hide the buttons, drag to look around and pinch to zoom. **Sharper** draws in 1080 lines
-instead of 720, which is slower.
+On Android, tap the picture to show or hide the buttons (**30 Shots** and **Flight** do the same as **S** and **C**), drag to look around and pinch to zoom. **Settings**, which the app remembers, has
+**Faster** (720 lines) or **Sharper** (1080 lines, slower), and **Moon**, which is hidden at first. **Quit** is there too.
 
 In the VR app, point at the panel and pull the trigger to press a button. **A** or **X** goes to the next shot, and **B** or **Y** shows or
 hides the panel. The left stick moves you around the Earth; the right stick changes the distance and moves the sun.
@@ -155,14 +199,15 @@ hides the panel. The left stick moves you around the Earth; the right stick chan
 | **Refresh rate** | Any rate that the headset offers; 72 Hz at first |
 | **Render scale** | 75% to 150% of the size the headset recommends; more is sharper and slower; 125% at first |
 | **Anti-aliasing** | Off, FXAA or FXAA strong: smooths jagged edges, such as Earth's bright rim; off at first |
-| **Frame rate** | Shows or hides a counter at the top of what you see; hidden at first |
+| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Quit** closes the app |
 
 ## Status
 
 Tested on Windows x64 and Linux x64. Linux arm64 has only been run under emulation, and Windows arm64 builds but has not
 been run. The Android app has been run on a Galaxy S7 with Android 8, at 30 to 40 frames per second, in the
 emulator, and in a window on a Quest 3. The VR app runs at 72 frames per second on a Quest 3 in all 30 shots; it
-has not been run on a Pico. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments
+has not been run on a Pico. The foobar2000 panel has been tested in
+foobar2000 2.26.5 on Windows x64, in a window of its own and in fullscreen. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments
 in the source say which.
 
 ## License

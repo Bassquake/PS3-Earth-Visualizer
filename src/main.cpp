@@ -12,13 +12,17 @@
 // World space: Earth has radius 1, +z is north, +x is longitude 0, +y is 90 degrees east.
 
 #include <SDL3/SDL.h>
+#ifndef EARTH_PANEL   // the foobar2000 component includes this file and has no main; see foobar2000/engine.cpp
 #include <SDL3/SDL_main.h>
+#endif
 
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <functional>
 #include <map>
 #include <sstream>
 #include <stdexcept>
@@ -31,7 +35,6 @@
 #endif
 
 #ifdef EARTH_VR
-#include <functional>
 #include <vulkan/vulkan_core.h>
 #include <openxr/openxr.h>
 #include <SDL3/SDL_openxr.h>
@@ -276,6 +279,7 @@ template <int N> void inScatter(const SunDepth& sunDepth, const Vec3 (&a)[N], co
 // ---- SDL GPU helpers ----
 
 std::string root;
+std::string ownRoot;   // where the files are that come with the program, if they are not in root too
 
 // Where a file of the data folder is. In an Android app the ones that come with the program stay inside the app.
 std::string place(const std::string& name)
@@ -283,6 +287,7 @@ std::string place(const std::string& name)
 #ifdef SDL_PLATFORM_ANDROID
     if (pack::own(name)) return name;
 #endif
+    if (!ownRoot.empty() && pack::own(name)) return ownRoot + name;
     return root + name;
 }
 
@@ -694,6 +699,7 @@ struct Pipeline
 };
 
 #include "touch.h"
+#include "drawn_menu.h"
 
 struct Mesh
 {
@@ -1210,6 +1216,7 @@ public:
     Uint64 atmosphereTime = 0;   // nanoseconds spent on the scattering tables
     float starBrightness = 1;    // Sony's presets range from 0 to 10
     float moonSize = 1;          // 1 is its true size
+    bool showMoon = false;
     bool glow = true;
     AutoExposure exposure;
     // Light left in a fade to black. The exposure is measured after it, so a new shot starts bright and settles, as on a PS3.
@@ -2017,6 +2024,7 @@ private:
     // Sets up the moon and returns whether it can be in the picture.
     bool placeMoon(const View& v, Mat4 sky)
     {
+        if (!showMoon) return false;
         const float Radius = 0.2725f;   // of Earth's
         Vec3 away = v.moon - v.eye;
         float distance = length(away), size = Radius / distance * moonSize;
@@ -2187,16 +2195,82 @@ struct CameraPath
     }
 };
 
+// The camera while the user moves it. It starts as the picture that is on screen, whatever way up that is.
+struct FreeCamera
+{
+    View view;
+    float sunLon = 0, sunLat = 0;
+
+    void start(const View& now)
+    {
+        view = now;
+        // Look at the point in front that is nearest to the middle of the Earth, so that zooming keeps it in the middle.
+        const Vec3 ahead = normalize(view.center - view.eye);
+        view.center = view.eye + ahead * std::max(0.1f, -dot(view.eye, ahead));
+        level();
+        const Vec3 sun = normalize(view.sun);
+        sunLon = std::atan2(sun.y, sun.x) * 180 / Pi;
+        sunLat = std::asin(std::clamp(sun.z, -1.0f, 1.0f)) * 180 / Pi;
+    }
+
+    // Moves the camera around the Earth, so that the ground follows the mouse.
+    void drag(float x, float y)
+    {
+        const Vec3 out = normalize(view.eye), ahead = normalize(view.center - view.eye), right = cross(ahead, view.up);
+        // Which way along the ground is right and up on screen, also when the camera looks at the horizon
+        const auto along = [&](Vec3 way) { const Vec3 v = way + ahead * dot(way, out); return v - out * dot(v, out); };
+        const float speed = 86 * std::min(1.5f, length(view.eye) - 1) * view.fovy / 42.5f * Pi / 180;
+        const Vec3 way = (along(view.up) * y - along(right) * x) * speed;
+        const float angle = length(way);
+        if (!(angle > 1e-7f)) return;
+        const Vec3 axis = normalize(cross(out, way));
+        for (Vec3* v : { &view.eye, &view.center, &view.up })
+            *v = *v * std::cos(angle) + cross(axis, *v) * std::sin(angle) + axis * (dot(axis, *v) * (1 - std::cos(angle)));
+        level();
+    }
+
+    void zoom(float factor)   // of the height above the ground
+    {
+        const float height = length(view.eye) - 1;
+        view.eye = normalize(view.eye) * (1 + std::clamp(height * factor, std::min(0.05f, height), std::max(9.0f, height)));
+        level();
+    }
+
+    void dragSun(float x, float y, float moon)
+    {
+        const float way = view.up.z < 0 ? -1.0f : 1.0f, most = std::max(23.4f, std::abs(sunLat));
+        sunLon += x * 216 * way;
+        sunLat = std::clamp(sunLat - y * 72 * way, -most, most);
+        view.sun = fromLonLat(sunLon, sunLat);
+        view.moon = moonPosition(view.sun, moon);
+    }
+
+private:
+    void level()   // up at a right angle to where the camera looks
+    {
+        const Vec3 ahead = normalize(view.center - view.eye);
+        view.up = normalize(view.up - ahead * dot(view.up, ahead));
+    }
+};
+
 struct State
 {
     enum Mode { Free, Path, Show } mode = Free;
     CameraPath path;
     int shot = 0;       // of the show
+    bool shots = false; // the show was on last, so that it can go on after the free camera
     float time = 0;     // on the path
     float lon = 20, lat = 15, distance = 3.6f, sunLon = 60, sunLat = 8;
     float moon = 115;   // degrees east of the sun: 0 is new, 180 is full
     int sony = -1;
     bool spin = true;
+    FreeCamera camera;  // for Free after something else, which stands still until the user moves it
+    bool still = false; // that one is in use; otherwise lon, lat and so on are
+    Look kept;          // of what was on before it
+    Mode before = Free; // what that was, and which of Sony's views
+    int sonyBefore = -1;
+    int leftShot = 0;   // where the show was when the flight began
+    float leftTime = 0;
 
     View view() const
     {
@@ -2206,6 +2280,7 @@ struct State
             v.moon = moonPosition(v.sun, moon);
             return v;
         }
+        if (still) return camera.view;
         View v;
         if (sony >= 0) v = fromSony(SonyViews[sony]);
         else v = { fromLonLat(lon, lat) * distance, { 0, 0, 0 }, { 0, 0, 1 }, {} };
@@ -2222,32 +2297,106 @@ struct State
     std::string scene() const
     {
         if (mode == Show) return "shot " + shotName(shot);
-        if (mode == Path) return "main camera path";
+        if (mode == Path) return "continuous 3 minute flight";
         return sony >= 0 ? "view " + std::to_string(sony) : "free camera";
     }
 
     void play(Mode m, int which = 0)
     {
         mode = m;
+        shots = m == Show;
+        still = false;
         time = 0;
         shot = which % Shots;
         path = {};
         if (m != Free) path.load(readFile(root + "camera/" + (m == Path ? "main" : shotName(shot)) + ".path"));
     }
 
+    // The next shot, also from the free camera; the first one if the show was not on.
+    void next() { play(Show, shots ? shot + 1 : 0); }
+
     bool shotLooks = true;   // or the main look for everything
-    Look look() const { return mode != Free && shotLooks ? path.look : Look{}; }
+    Look look() const { return !shotLooks ? Look{} : mode != Free ? path.look : still ? kept : Look{}; }
 
     // Between shots of the show the picture is black. In videos from a PS3 a shot is black for about the first and last
     // second of its path, and fades in or out in the second next to that. Shots that play slowly fade slowly.
     float fade() const { return mode == Show ? std::clamp(std::min(time, path.length() - time) - 1, 0.0f, 1.0f) : 1; }
 
-    void showView(int view) { mode = Free; sony = view; }   // -1 for the free camera
+    void showView(int view) { mode = Free; sony = view; still = false; }
+
+    // The free camera is on. With a mouse, only then does dragging do anything.
+    bool isFree() const { return mode == Free && sony < 0; }
+
+    // The free camera, from the picture that is on screen
+    void goFree()
+    {
+        if (isFree()) return;
+        camera.start(view());
+        kept = look();
+        before = mode;
+        sonyBefore = sony;
+        mode = Free;
+        sony = -1;
+        still = true;
+    }
+
+    // Back to what was on before that, which goes on from where it was
+    void leaveFree()
+    {
+        if (!still) return;
+        mode = before;
+        sony = sonyBefore;
+        still = false;
+    }
+
+    // The flight, or back to where the show was before it
+    void flight()
+    {
+        if (mode == Path)
+        {
+            const float at = leftTime;
+            play(Show, leftShot);
+            time = at;
+            return;
+        }
+        const Mode was = still ? before : mode;
+        if (was != Path) { leftShot = was == Show ? shot : 0; leftTime = was == Show ? time : 0; }
+        play(Path);
+    }
+
+    // These are in parts of the picture's height. narrow: move less when the picture shows only a small angle.
+    void drag(float x, float y, bool narrow = true)
+    {
+        goFree();
+        if (still)
+        {
+            const float less = narrow ? 1 : 42.5f / camera.view.fovy;
+            return camera.drag(x * less, y * less);
+        }
+        const float speed = 86 * std::min(1.5f, distance - 1);
+        lon -= x * speed;
+        lat = std::clamp(lat + y * speed, -89.0f, 89.0f);
+    }
+    void dragSun(float x, float y)
+    {
+        if (mode != Free || (x == 0 && y == 0)) return;
+        goFree();
+        if (still) return camera.dragSun(x, y, moon);
+        sunLon += x * 216;
+        sunLat = std::clamp(sunLat - y * 72, -23.4f, 23.4f);
+    }
+    void zoom(float factor)
+    {
+        if (mode != Free || factor == 1) return;
+        goFree();
+        if (still) camera.zoom(factor);
+        else distance = 1 + std::clamp((distance - 1) * factor, 0.05f, 9.0f);
+    }
 
     // Moves everything on. Returns true when the picture cuts to a new place.
     bool advance(float seconds)
     {
-        if (!spin) return false;
+        if (!spin || still) return false;
         if (mode == Free)
         {
             lon += seconds * 1.5f;
@@ -2439,8 +2588,8 @@ struct SetupWindow
     }
 };
 
-// Runs setup.ps1. Returns false if the user closes the window, and throws if it fails.
-bool runSetup(const std::string& base, const std::string& qrc, SetupWindow* window)
+// Runs setup.ps1. Returns false if the user closes the window, or progress returns false, and throws if it fails.
+bool runSetup(const std::string& base, const std::string& qrc, SetupWindow* window, const std::function<bool(const std::string&)>& progress = {})
 {
     const char* windows = SDL_getenv("SystemRoot");
     const std::string shell = std::string(windows ? windows : "C:\\Windows") + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
@@ -2479,6 +2628,7 @@ bool runSetup(const std::string& base, const std::string& qrc, SetupWindow* wind
         SDL_Event e;
         while (SDL_PollEvent(&e)) if (e.type == SDL_EVENT_QUIT) closed = true;
         if (window) window->showStep(step);
+        if (progress && !progress(step)) closed = true;
         SDL_Delay(30);
     }
     if (closed) SDL_KillProcess(process, true);
@@ -2689,7 +2839,7 @@ bool touchSetup(Gpu& gpu, SDL_Window* window, Overlay& overlay, Touch& touch, Ba
         {
             overlay.resize(w, h);
             overlay.lines = { AppName, "", "", "This app needs files from your own PS3 firmware.", "",
-                              "1. On a Windows PC, start this program and press P.", "2. Copy the file it saves to this device.",
+                              "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android...\".", "2. Copy the file it saves to this device.",
                               "3. Choose that file here.", "", "", problem.empty() ? "" : "!" + problem };
             overlay.setButtons({ { 0, "Choose file" } });
             overlay.draw(cmd, target, touch.pressed, true);
@@ -2703,13 +2853,16 @@ int run(int argc, char** argv)
 {
     State state;
     State::Mode start = State::Free;   // what to play first, and from which shot
+    bool freeFirst = false;            // start in the free camera instead of the show
     int firstShot = 0;
     std::string screenshot, driver, given, packTo;
     int maxHeight = 0;          // draw with at most this many lines, and enlarge that; 0 for no limit
     bool touch = false;         // the controls for phones and headsets
+    [[maybe_unused]] bool drawnMenu = false;     // the menu that other systems than Windows have
     bool debug = false, info = false, glow = true, fullscreen = false, measure = false, eyes = false;
     int w = 1280, h = 720;
     float starBrightness = 1, exposure = 0, moonSize = 1;
+    bool showMoon = false;   // unless one of its options is given, or the user wants it
     // For a headset; 0 or -1 for what was chosen in the app
     [[maybe_unused]] float detail = 0;       // the share of its recommended size to draw in
     [[maybe_unused]] int refresh = 0;        // its refresh rate in Hz
@@ -2734,17 +2887,19 @@ int run(int argc, char** argv)
     for (size_t i = 0; i < options.size(); i++)
     {
         const std::string a = options[i];
+        for (const char* place : { "--free", "--lon", "--lat", "--distance", "--sun-lon", "--sun-lat", "--view" }) freeFirst |= a == place;
         auto next = [&]() -> const char* { if (++i >= options.size()) throw std::runtime_error("missing value after " + a); return options[i].c_str(); };
         if (a == "--lon") state.lon = std::stof(next());
         else if (a == "--lat") state.lat = std::stof(next());
         else if (a == "--distance") state.distance = std::stof(next());
         else if (a == "--sun-lon") state.sunLon = std::stof(next());
         else if (a == "--sun-lat") state.sunLat = std::stof(next());
-        else if (a == "--moon") state.moon = std::stof(next());
-        else if (a == "--moon-size") moonSize = std::stof(next());
+        else if (a == "--moon") { state.moon = std::stof(next()); showMoon = true; }
+        else if (a == "--moon-size") { moonSize = std::stof(next()); showMoon = true; }
         else if (a == "--view") state.sony = std::clamp(std::stoi(next()), 0, 9);
         else if (a == "--path") start = State::Path;
-        else if (a == "--show") start = State::Show;
+        else if (a == "--show") start = State::Show;   // as usual, but also for a screenshot
+        else if (a == "--free") start = State::Free;
         else if (a == "--shot")                       // the show from this shot on, for example 7a
         {
             std::string shot = next();
@@ -2771,6 +2926,7 @@ int run(int argc, char** argv)
         else if (a == "--gpu") driver = next();       // vulkan or direct3d12
         else if (a == "--height") maxHeight = std::max(0, std::stoi(next()));
         else if (a == "--touch") touch = true;        // to try them on a PC
+        else if (a == "--drawn-menu") drawnMenu = true;   // to try it on Windows
         else if (a == "--pack") packTo = next();      // save the file for Android and quit
         else if (a == "--measure") measure = true;    // log how long each step of drawing takes, and quit
         else if (a == "--detail") detail = std::clamp(std::stof(next()), 0.3f, 1.5f);
@@ -2804,6 +2960,7 @@ int run(int argc, char** argv)
         SDL_Log("saved %s", packTo.c_str());
         return 0;
     }
+    if (start == State::Free && !freeFirst && screenshot.empty() && !eyes) start = State::Show;
     auto begin = [&]
     {
         if (start == State::Free) return;
@@ -2824,9 +2981,9 @@ int run(int argc, char** argv)
         Scene scene(gpu);
         scene.starBrightness = starBrightness;
         scene.glow = glow;
-        scene.moonSize = moonSize;
+        scene.moonSize = moonSize; scene.showMoon = showMoon;
         headset::Settings given;
-        given.refresh = refresh; given.scale = int(detail * 100 + 0.5f); given.smoothing = smoothing; given.counter = counter;
+        given.refresh = refresh; given.scale = int(detail * 100 + 0.5f); given.smoothing = smoothing; given.counter = counter; given.moon = showMoon;
         headset::run(gpu, scene, state, extensions, given, begin);
         return 0;
     }
@@ -2845,7 +3002,7 @@ int run(int argc, char** argv)
     Scene scene(gpu);
     scene.starBrightness = starBrightness;
     scene.glow = glow;
-    scene.moonSize = moonSize;
+    scene.moonSize = moonSize; scene.showMoon = showMoon;
     scene.setSmoothing(std::max(0, smoothing));
     if (exposure > 0) { scene.exposure.fixed = true; scene.exposure.value = exposure; }
 
@@ -2885,6 +3042,7 @@ int run(int argc, char** argv)
     SDL_SetWindowFullscreen(window, true);
 #endif
     const SDL_GPUTextureFormat format = SDL_GetGPUSwapchainTextureFormat(gpu.device, window);
+    const std::string touchSettings = root + "touch_settings.txt";
     Overlay overlay(gpu, format);
     Touch fingers;
     Background background(gpu, window, fingers);
@@ -2892,6 +3050,14 @@ int run(int argc, char** argv)
     {
         if (!touchSetup(gpu, window, overlay, fingers, background)) return 0;
         begin();
+        // What the user chose before. Those that were given when the app was started count more.
+        std::ifstream in(touchSettings);
+        std::string what;
+        for (int value; in >> what >> value;)
+        {
+            if (what == "height" && value && std::find(options.begin(), options.end(), "--height") == options.end()) maxHeight = std::clamp(value, 720, 1080);
+            if (what == "moon" && value) scene.showMoon = true;
+        }
     }
     scene.init(format);
 
@@ -2956,7 +3122,8 @@ int run(int argc, char** argv)
     std::string shown, stats;          // the scene and measurements in the debug title
     static Uint32 saveTo = SDL_RegisterEvents(1);   // sent when the dialog for the Android file closes
 
-    enum { Show, Next, Path, Free, Sun, Pause, Detail };   // buttons
+    enum { Show, Next, Path, Free, Sun, Pause, Settings, Back, QuitButton, Faster, Sharper, MoonButton };   // buttons
+    bool settingsOpen = false;
     const Uint64 ButtonTime = 6000000000;                   // how long they stay
     Uint64 buttonsUntil = last + ButtonTime;
     bool moveSun = false;
@@ -2976,105 +3143,15 @@ int run(int argc, char** argv)
         int w = 0, h = 0;
         ~Smaller() { SDL_ReleaseGPUTexture(gpu.device, texture); }
     } smaller{ gpu };
-    while (running)
+    DrawnMenu menu(overlay);
+    auto frame = [&](Uint64 now)
     {
-        SDL_Event e;
-        while (SDL_PollEvent(&e))
-        {
-            if (e.type == SDL_EVENT_QUIT) running = false;
-            else if (e.type == saveTo)
-            {
-                if (const char* path = static_cast<const char*>(e.user.data1))
-                {
-                    std::string text = std::string("Saved ") + path + "\n\nCopy it to your phone or headset and choose it in the app. "
-                                       "It has files from your PS3 firmware in it, so please do not share it.";
-                    bool saved = true;
-                    try { pack::save(root, path); }
-                    catch (const std::exception& error) { text = error.what(); saved = false; }
-                    SDL_ShowSimpleMessageBox(saved ? SDL_MESSAGEBOX_INFORMATION : SDL_MESSAGEBOX_ERROR, AppName, text.c_str(), window);
-                }
-                SDL_free(e.user.data1);
-            }
-            else if (touch && e.type != SDL_EVENT_KEY_DOWN) fingers.handle(e, window, overlay);
-            else if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK))
-            {
-                state.showView(-1);
-                float speed = 0.12f * std::min(1.5f, state.distance - 1);
-                state.lon -= e.motion.xrel * speed;
-                state.lat = std::clamp(state.lat + e.motion.yrel * speed, -89.0f, 89.0f);
-            }
-            else if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_RMASK))
-            {
-                state.sunLon += e.motion.xrel * 0.3f;
-                state.sunLat = std::clamp(state.sunLat - e.motion.yrel * 0.1f, -23.4f, 23.4f);
-            }
-            else if (e.type == SDL_EVENT_MOUSE_WHEEL)
-                state.distance = 1 + std::clamp((state.distance - 1) * std::pow(0.9f, e.wheel.y), 0.05f, 9.0f);
-            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)
-            {
-                if (e.key.key == SDLK_ESCAPE) { if (fullscreen) setFullscreen(false); else running = false; }
-                else if (e.key.key == SDLK_F) setFullscreen(!fullscreen);
-                else if (e.key.key == SDLK_P && !touch)
-                {
-                    static const SDL_DialogFileFilter filters[] = { { "File for Android", "dat" } };
-                    if (fullscreen) setFullscreen(false);
-                    SDL_ShowSaveFileDialog(fileChosen, &saveTo, window, filters, 1, PackName);
-                }
-                else if (e.key.key == SDLK_SPACE) state.spin = !state.spin;
-                else if (e.key.key == SDLK_O) state.showView(-1);
-                else if (e.key.key == SDLK_C) { state.play(State::Path); cut = true; }
-                else if (e.key.key == SDLK_S) { state.play(State::Show); cut = true; }
-                else if (e.key.key == SDLK_N && state.mode == State::Show) { state.play(State::Show, state.shot + 1); cut = true; }
-                else if (e.key.key == SDLK_L) state.shotLooks = !state.shotLooks;
-                else if (e.key.key == SDLK_B) scene.glow = !scene.glow;
-                else if (e.key.key == SDLK_E) scene.exposure.fixed = !scene.exposure.fixed;
-                else if (e.key.key >= SDLK_0 && e.key.key <= SDLK_9) state.showView(int(e.key.key - SDLK_0));
-            }
-        }
-        if (!background.ready()) { counted = SDL_GetTicksNS(); frames = 0; continue; }
-        Uint64 now = SDL_GetTicksNS();
-        if (touch)
-        {
-            const bool visible = now < buttonsUntil;
-            if (fingers.pressed >= 0 && !visible) fingers.pressed = fingers.tapped = -1;
-            if (fingers.tapped >= 0 && !visible) { fingers.tapped = -1; fingers.tappedPicture = true; }
-            if (fingers.tapped >= 0) buttonsUntil = now + ButtonTime;
-            else if (fingers.tappedPicture) buttonsUntil = visible ? 0 : now + ButtonTime;
-            switch (fingers.tapped)
-            {
-            case Show: state.play(State::Show); state.spin = cut = true; break;
-            case Next: state.play(State::Show, state.shot + 1); state.spin = cut = true; break;
-            case Path: state.play(State::Path); state.spin = cut = true; break;
-            case Free: state.showView(-1); cut = true; break;
-            case Sun: moveSun = !moveSun; break;
-            case Pause: state.spin = !state.spin; break;
-            case Detail: maxHeight = maxHeight == 720 ? 1080 : 720; break;
-            }
-            if (fingers.dragX != 0 || fingers.dragY != 0)
-            {
-                if (moveSun && state.mode == State::Free)
-                {
-                    state.sunLon += fingers.dragX * 216;
-                    state.sunLat = std::clamp(state.sunLat - fingers.dragY * 72, -23.4f, 23.4f);
-                }
-                else
-                {
-                    if (state.mode != State::Free) cut = true;
-                    state.showView(-1);
-                    const float speed = 86 * std::min(1.5f, state.distance - 1);
-                    state.lon -= fingers.dragX * speed;
-                    state.lat = std::clamp(state.lat + fingers.dragY * speed, -89.0f, 89.0f);
-                }
-            }
-            if (state.mode == State::Free) state.distance = 1 + std::clamp((state.distance - 1) * fingers.zoom, 0.05f, 9.0f);
-            fingers.begin();
-        }
         float dt = std::min(0.1f, (now - last) * 1e-9f);
         last = now;
         if (state.advance(dt)) cut = true;
         scene.fade = state.fade();
 
-        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); return; }
         if (scene.setLook(state.look())) cut = true;
         int pw = 0, ph = 0;
         if (cut && SDL_GetWindowSizeInPixels(window, &pw, &ph) && pw > 0 && ph > 0)
@@ -3113,21 +3190,31 @@ int run(int argc, char** argv)
             }
             if (touch && now < buttonsUntil)
             {
-                overlay.resize(w, h);
-                std::vector<std::pair<int, std::string>> buttons = { { Show, "Restart" } };
-                if (state.mode == State::Show) buttons.push_back({ Next, "Next" });
-                buttons.push_back({ Path, "Path" });
-                if (state.mode != State::Free) buttons.push_back({ Free, "Free" });
-                else buttons.push_back({ Sun, moveSun ? "Move view" : "Move sun" });
-                buttons.push_back({ Pause, state.spin ? "Pause" : "Play" });
-                buttons.push_back({ Detail, maxHeight == 720 ? "Sharper" : "Faster" });
-                overlay.setButtons(buttons);
+                overlay.resize(w, h, 410);
+                if (settingsOpen)
+                {
+                    overlay.setRows({ { "Picture", { { Faster, "Faster", {}, maxHeight == 720 }, { Sharper, "Sharper", {}, maxHeight != 720 } } },
+                                      { "Show", { { MoonButton, "Moon", {}, scene.showMoon } } },
+                                      { "", { { Back, "Back", {} }, { QuitButton, "Quit", {} } } } });
+                }
+                else
+                {
+                    std::vector<std::pair<int, std::string>> buttons = { { Show, "30 Shots" } };
+                    if (state.mode == State::Show || (state.still && state.shots)) buttons.push_back({ Next, "Next" });
+                    buttons.push_back({ Path, "Flight" });
+                    if (state.mode != State::Free) buttons.push_back({ Free, "Free" });
+                    else buttons.push_back({ Sun, moveSun ? "Move view" : "Move sun" });
+                    if (!state.still) buttons.push_back({ Pause, state.spin ? "Pause" : "Play" });
+                    buttons.push_back({ Settings, "Settings" });
+                    overlay.setButtons(buttons);
+                }
                 overlay.lines = { state.scene() + "   " + std::to_string(rate) + " fps   " + std::to_string(sw) + "x" + std::to_string(sh) };
                 overlay.draw(cmd, target, fingers.pressed, false);
             }
+            if (menu.open) menu.draw(cmd, target, w, h);
         }
         scene.exposure.submit(cmd);
-        if (!target) { SDL_Delay(10); continue; }
+        if (!target) { SDL_Delay(10); return; }
         frames++;
         const bool count = now - counted > 1000000000;
         if (count)
@@ -3145,6 +3232,176 @@ int run(int argc, char** argv)
             if (state.mode != State::Free) title += " at " + std::to_string(int(state.time)) + " of " + std::to_string(int(state.path.length())) + " s";
             SDL_SetWindowTitle(window, (title + stats).c_str());
         }
+    };
+
+    // What the keys and the menu do
+    enum { Full = 1, Start, Flight, Following, Look, MoveSun, Still, Moon, Save, Quit };
+    auto command = [&](int c)
+    {
+        switch (c)
+        {
+        case Full: setFullscreen(!fullscreen); break;
+        case Start: state.play(State::Show); state.spin = cut = true; break;
+        case Flight: state.flight(); state.spin = cut = true; break;
+        case Following: if (state.shots) { state.next(); state.spin = cut = true; } break;
+        case Look: if (state.still) { state.leaveFree(); cut = true; } else state.goFree(); moveSun = false; break;
+        case MoveSun: moveSun = !moveSun && state.isFree(); break;
+        case Still: if (!state.still) state.spin = !state.spin; break;
+        case Moon: scene.showMoon = !scene.showMoon; break;
+        case Save:
+        {
+            static const SDL_DialogFileFilter filters[] = { { "File for Android", "dat" } };
+            if (fullscreen) setFullscreen(false);
+            SDL_ShowSaveFileDialog(fileChosen, &saveTo, window, filters, 1, PackName);
+            break;
+        }
+        case Quit: running = false; break;
+        }
+        if (!state.isFree()) moveSun = false;
+    };
+    // x and y are a place in the window.
+    auto openMenu = [&](float x, float y)
+    {
+        const bool free = state.isFree();
+        const std::vector<MenuItem> items = {
+            { Full, "Fullscreen", "F", fullscreen }, {},
+            { Start, "Start sequence of 30 shots", "S" },
+            { Flight, "Start continuous 3 minute flight", "C", state.mode == State::Path },
+            { Following, "Next shot", "N", false, state.shots },
+            { Look, "Drag to move the view", "D", free, state.still || !free },
+            { MoveSun, "Drag to move the sun instead", "U", moveSun, free },
+            { Still, "Pause", "P", !state.spin && !state.still, !state.still },
+            { Moon, "Show moon", "M", scene.showMoon }, {},
+            { Save, "Save .dat file for Android...", "" },
+            { Quit, "Quit", "" } };
+#if defined(_WIN32) && !defined(EARTH_PANEL)
+        if (!drawnMenu)
+        {
+            void* handle = SDL_GetPointerProperty(SDL_GetWindowProperties(window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+            const float density = SDL_GetWindowPixelDensity(window);
+            command(showWindowsMenu(handle, items, int(x * density), int(y * density), [&] { frame(SDL_GetTicksNS()); }));
+            return;
+        }
+#endif
+        int w = 1, h = 1;
+        SDL_GetWindowSize(window, &w, &h);
+        menu.show(items, x / std::max(1, w), y / std::max(1, h));
+        SDL_ShowCursor();
+    };
+    float rightMoved = -1;   // how far the mouse went with its right button down, or -1
+    while (running)
+    {
+        SDL_Event e;
+        while (SDL_PollEvent(&e))
+        {
+            if (menu.open)
+            {
+                bool used = false;
+                const int chosen = menu.handle(e, window, used);
+                if (!menu.open && fullscreen) SDL_HideCursor();
+                command(chosen);
+                if (used) continue;
+            }
+            if (e.type == SDL_EVENT_QUIT) running = false;            else if (e.type == saveTo)
+            {
+                if (const char* path = static_cast<const char*>(e.user.data1))
+                {
+                    std::string text = std::string("Saved ") + path + "\n\nCopy it to your phone or headset and choose it in the app. "
+                                       "It has files from your PS3 firmware in it, so please do not share it.";
+                    bool saved = true;
+                    try { pack::save(root, path); }
+                    catch (const std::exception& error) { text = error.what(); saved = false; }
+                    SDL_ShowSimpleMessageBox(saved ? SDL_MESSAGEBOX_INFORMATION : SDL_MESSAGEBOX_ERROR, AppName, text.c_str(), window);
+                }
+                SDL_free(e.user.data1);
+            }
+            else if (touch && e.type != SDL_EVENT_KEY_DOWN) fingers.handle(e, window, overlay);
+            else if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_LMASK))
+            {
+                if (!state.isFree()) continue;
+                if (moveSun) state.dragSun(e.motion.xrel / 720, e.motion.yrel / 720);
+                else state.drag(e.motion.xrel / 720, e.motion.yrel / 720);
+            }
+            else if (e.type == SDL_EVENT_MOUSE_MOTION && (e.motion.state & SDL_BUTTON_RMASK))
+            {
+                if (rightMoved >= 0) rightMoved += std::fabs(e.motion.xrel) + std::fabs(e.motion.yrel);
+                if (rightMoved > 4 && state.isFree()) state.dragSun(e.motion.xrel / 720, e.motion.yrel / 720);
+            }
+            else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_RIGHT) rightMoved = 0;
+            else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_RIGHT)
+            {
+                const bool click = rightMoved >= 0 && (rightMoved <= 4 || !state.isFree());   // otherwise it moved the sun
+                rightMoved = -1;
+                if (click) openMenu(e.button.x, e.button.y);
+            }
+            else if (e.type == SDL_EVENT_MOUSE_WHEEL)
+            {
+                if (state.isFree()) state.zoom(std::pow(0.9f, e.wheel.y));
+            }
+            else if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat)
+            {
+                if (e.key.key == SDLK_ESCAPE) { if (fullscreen) setFullscreen(false); else running = false; }
+                else if (e.key.key == SDLK_F) command(Full);
+                else if (e.key.key == SDLK_P) command(Still);
+                else if (e.key.key == SDLK_D) command(Look);
+                else if (e.key.key == SDLK_U) command(MoveSun);
+                else if (e.key.key == SDLK_C) command(Flight);
+                else if (e.key.key == SDLK_S) command(Start);
+                else if (e.key.key == SDLK_N) command(Following);
+                else if (e.key.key == SDLK_M) command(Moon);
+                else if (e.key.key == SDLK_APPLICATION && !touch)
+                {
+                    int w = 0, h = 0;
+                    SDL_GetWindowSize(window, &w, &h);
+                    openMenu(w / 2.0f, h / 2.0f);
+                }
+                else if (e.key.key == SDLK_L) state.shotLooks = !state.shotLooks;
+                else if (e.key.key == SDLK_B) scene.glow = !scene.glow;
+                else if (e.key.key == SDLK_E) scene.exposure.fixed = !scene.exposure.fixed;
+                else if (e.key.key >= SDLK_0 && e.key.key <= SDLK_9) { state.showView(int(e.key.key - SDLK_0)); moveSun = false; }
+            }
+        }
+        if (!background.ready()) { counted = SDL_GetTicksNS(); frames = 0; continue; }
+        Uint64 now = SDL_GetTicksNS();
+        if (touch)
+        {
+            const bool visible = now < buttonsUntil;
+            if (fingers.pressed >= 0 && !visible) fingers.pressed = fingers.tapped = -1;
+            if (fingers.tapped >= 0 && !visible) { fingers.tapped = -1; fingers.tappedPicture = true; }
+            if (fingers.tapped >= 0) buttonsUntil = now + ButtonTime;
+            else if (fingers.tappedPicture) buttonsUntil = visible ? 0 : now + ButtonTime;
+            switch (fingers.tapped)
+            {
+            case Show: state.play(State::Show); state.spin = cut = true; break;
+            case Next: state.next(); state.spin = cut = true; break;
+            case Path: state.play(State::Path); state.spin = cut = true; break;
+            case Free: state.goFree(); break;
+            case Sun: moveSun = !moveSun; break;
+            case Pause: state.spin = !state.spin; break;
+            case Settings: settingsOpen = true; break;
+            case Back: settingsOpen = false; break;
+            case QuitButton: running = false; break;
+            case Faster: maxHeight = 720; break;
+            case Sharper: maxHeight = 1080; break;
+            case MoonButton: scene.showMoon = !scene.showMoon; break;
+            }
+            if (fingers.tapped >= Faster)
+            {
+                std::ofstream out(touchSettings);
+                out << "height " << maxHeight << "\nmoon " << int(scene.showMoon) << "\n";
+                if (!out.flush()) SDL_Log("the settings could not be saved");
+            }
+            if (now >= buttonsUntil) settingsOpen = false;
+            if (fingers.dragX != 0 || fingers.dragY != 0)
+            {
+                if (moveSun && state.mode == State::Free)
+                    state.dragSun(fingers.dragX, fingers.dragY);
+                else state.drag(fingers.dragX, fingers.dragY);
+            }
+            state.zoom(fingers.zoom);
+            fingers.begin();
+        }
+        frame(now);
     }
     SDL_WaitForGPUIdle(gpu.device);
     background.release();
@@ -3152,6 +3409,7 @@ int run(int argc, char** argv)
     return 0;
 }
 
+#ifndef EARTH_PANEL
 int main(int argc, char** argv)
 {
     try { return run(argc, argv); }
@@ -3165,3 +3423,4 @@ int main(int argc, char** argv)
         return 1;
     }
 }
+#endif

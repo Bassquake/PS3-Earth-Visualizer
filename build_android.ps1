@@ -1,7 +1,7 @@
 # Builds the Android app, for Android 8.0 and later, with the Android SDK and NDK that Android Studio installs, and the
 # CMake and Ninja in toolchain\. It does not use Gradle. The result is build\android\ps3-earth-v<version>-android.apk.
 #
-# None of Sony's files are in it: the user makes a file with them in the Windows version (key P) and chooses it in the app.
+# None of Sony's files are in it: the user makes a file with them in the Windows version (in its right-click menu) and chooses it in the app.
 #
 # Android only installs an update that is signed with the same key as before. Normally this uses the debug key of this PC,
 # which is fine for testing. For a release, make a key of your own once with make_android_key.ps1, keep it safe, and add

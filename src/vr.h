@@ -49,6 +49,7 @@ struct Settings
     int scale = 0;          // percent of the size that the headset recommends, 0 for the usual, 125
     int smoothing = -1;     // of jagged edges, from 0 to 2, or -1 for the usual, 0
     bool counter = false;   // shows the frame rate
+    bool moon = false;      // shows the moon
 
     static std::string file() { return root + "vr_settings.txt"; }
 
@@ -63,6 +64,7 @@ struct Settings
             if (name == "scale" && !scale) scale = std::clamp(value, 30, 150);
             if (name == "smoothing" && smoothing < 0) smoothing = std::clamp(value, 0, 2);
             if (name == "counter" && value) counter = true;
+            if (name == "moon" && value) moon = true;
         }
         if (!refresh) refresh = 72;   // if the headset has it
         if (!scale) scale = 125;
@@ -71,7 +73,7 @@ struct Settings
     void save() const
     {
         std::ofstream out(file());
-        out << "refresh " << refresh << "\nscale " << scale << "\nsmoothing " << smoothing << "\ncounter " << int(counter) << "\n";
+        out << "refresh " << refresh << "\nscale " << scale << "\nsmoothing " << smoothing << "\ncounter " << int(counter) << "\nmoon " << int(moon) << "\n";
         if (!out.flush()) SDL_Log("headset: the settings could not be saved");
     }
 };
@@ -533,7 +535,7 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
     counter.resize(Session::CounterW, Session::CounterH, 140, 24);
     counter.top = 8;
     static Uint32 chosen = SDL_RegisterEvents(1);
-    enum { Show, Next, Path, Free, Pause, Choose, Options, Back, Counter, Refresh = 1000, Scale = 2000, Smooth = 3000 };   // the last three plus a value
+    enum { Show, Next, Path, Free, Pause, Choose, Options, Back, Quit, Counter, Moon, Refresh = 1000, Scale = 2000, Smooth = 3000 };   // the last three plus a value
     enum { Setup, Loading, Playing } stage = exists(root + pack::LastFile) ? Loading : Setup;
     bool visible = true, placed = false, waiting = false, cut = true, options = false;   // options: the panel shows the settings
     int hand = 1, pressed = -1, rate = 0, frames = 0, loading = 0;
@@ -613,25 +615,25 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
         if (stage == Playing)
         {
             if (tapped == Show) { state.play(State::Show); state.spin = cut = true; }
-            if (tapped == Next || xr.next) { state.play(State::Show, state.mode == State::Show ? state.shot + 1 : 0); state.spin = cut = true; }
+            if (tapped == Next || xr.next) { state.next(); state.spin = cut = true; }
             if (tapped == Path) { state.play(State::Path); state.spin = cut = true; }
-            if (tapped == Free && state.mode != State::Free) { state.showView(-1); cut = true; }
-            if (tapped == Pause) state.spin = !state.spin;
+            if (tapped == Free) state.goFree();
+            if (tapped == Pause && !state.still) state.spin = !state.spin;
             if (tapped == Options || tapped == Back) options = tapped == Options;
+            if (tapped == Quit) xr.leave();
             if (tapped == Counter) settings.counter = !settings.counter;
+            if (tapped == Moon) settings.moon = !settings.moon;
+            scene.showMoon = settings.moon;
             if (tapped >= Smooth) settings.smoothing = tapped - Smooth;
             else if (tapped >= Scale) settings.scale = tapped - Scale;
             else if (tapped >= Refresh) { settings.refresh = tapped - Refresh; xr.setRate(settings.refresh); }
-            if (tapped == Counter || tapped >= Refresh) settings.save();
+            if (tapped == Counter || tapped == Moon || tapped >= Refresh) settings.save();
             const auto &left = xr.hands[0], &right = xr.hands[1];
             if (left.x != 0 || left.y != 0 || right.x != 0 || right.y != 0)
             {
-                if (state.mode != State::Free) { state.showView(-1); cut = true; }
-                const float speed = 40 * dt * std::min(1.5f, state.distance - 1);
-                state.lon += left.x * speed;
-                state.lat = std::clamp(state.lat + left.y * speed, -89.0f, 89.0f);
-                state.sunLon += right.x * 40 * dt;
-                state.distance = 1 + std::clamp((state.distance - 1) * std::pow(0.4f, right.y * dt), 0.05f, 9.0f);
+                state.drag(-left.x * 40 * dt / 86, left.y * 40 * dt / 86, false);
+                state.dragSun(right.x * 40 * dt / 216, 0);
+                state.zoom(std::pow(0.4f, right.y * dt));
             }
             if (state.advance(dt)) cut = true;
             scene.fade = state.fade();
@@ -664,21 +666,21 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
                 for (int s : { 75, 100, 125, 150 }) rows.back().buttons.push_back({ Scale + s, std::to_string(s) + "%", {}, s == settings.scale });
                 rows.push_back({ "Anti-aliasing", {} });
                 for (int s : { 0, 1, 2 }) rows.back().buttons.push_back({ Smooth + s, s == 0 ? "Off" : s == 1 ? "FXAA" : "FXAA strong", {}, s == settings.smoothing });
-                rows.push_back({ "Frame rate", { { Counter, settings.counter ? "Shown" : "Hidden", {}, settings.counter }, { Back, "Back", {} } } });
+                rows.push_back({ "Show", { { Counter, "Frame rate", {}, settings.counter }, { Moon, "Moon", {}, settings.moon }, { Back, "Back", {} }, { Quit, "Quit", {} } } });
                 overlay.setRows(rows);
                 overlay.lines = { std::to_string(xr.w) + " x " + std::to_string(xr.h) + " for each eye, " + std::to_string(rate) + " frames per second",
                                   "If the picture stutters, choose less." };
             }
             else if (stage == Playing)
             {
-                overlay.setButtons({ { Show, "Restart" }, { Next, "Next" }, { Path, "Path" }, { Free, "Free" }, { Pause, state.spin ? "Pause" : "Play" }, { Options, "Settings" } });
+                overlay.setButtons({ { Show, "30 Shots" }, { Next, "Next" }, { Path, "Flight" }, { Free, "Free" }, { Pause, state.still ? "Still" : state.spin ? "Pause" : "Play" }, { Options, "Settings" } });
                 overlay.lines = { state.scene(), "", "Point here and pull the trigger to press a button.", "",
                                   "A or X: next shot", "B or Y: show or hide this panel", "", "Left stick: move around the Earth", "Right stick: nearer, further, and the sun" };
             }
             else if (stage == Setup)
             {
                 overlay.setButtons({ { Choose, "Choose file" } });
-                overlay.lines = { AppName, "", "This app needs files from your own PS3 firmware.", "", "1. On a Windows PC, start this program and press P.",
+                overlay.lines = { AppName, "", "This app needs files from your own PS3 firmware.", "", "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android...\".",
                                   "2. Copy the file it saves to this headset.", "3. Choose that file here.", "", problem.empty() ? "" : "!" + problem };
             }
             else { overlay.setButtons({}); overlay.lines = { AppName, "", "", "Loading..." }; }

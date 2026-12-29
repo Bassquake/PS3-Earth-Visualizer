@@ -1,6 +1,6 @@
 # PS3 Earth Visualizer
 
-A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64. It uses Sony's own shaders,
+A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, and to Android. It uses Sony's own shaders,
 converted for Vulkan and Direct3D 12, and Sony's camera paths and settings.
 
 This is an unofficial project and is not connected with Sony. Sony's files are not included: you need your own copy of
@@ -29,6 +29,31 @@ The program is not signed, so Windows may say that it protected your PC: click *
 
 On Linux the files cannot be prepared yet. Do the steps above on a Windows PC, then copy the `data` folder it made over
 the one in the Linux package.
+
+### Android phones and headsets
+
+The app needs Android 8.0 or later and a graphics chip with Vulkan. On a headset it runs in a flat window;
+the separate VR app below shows the Earth in depth all around you.
+
+1. On a Windows PC, start `ps3-earth-visualizer.exe` and press **P**. It saves `ps3-earth-android.dat`, which has everything
+   that was made from your `earth.qrc`. Please do not share that file.
+2. Copy that file to the device, for example to its Download folder.
+3. Copy the APK to the device and open it there to install it. Android asks you to allow that first. On a headset, install it
+   from a PC with `adb install`, which needs developer mode.
+4. Start the app, tap **Choose file** and pick `ps3-earth-android.dat`. This is only needed once.
+
+If the device has no file chooser, copy the file to `Android/data/com.bassquake.ps3earth/files` over USB instead, after
+starting the app once. It is then found the next time the app starts.
+
+### VR headsets
+
+The VR app, **PS3 Earth VR**, is for headsets with OpenXR and Android 10 or later, such as the Quest 3. It is a separate app and
+is still experimental.
+
+1. Save `ps3-earth-android.dat` on a Windows PC as above.
+2. Install the VR APK from a PC with `adb install`, which needs developer mode, and start it once.
+3. Choose the file in the app, or copy it to `Android/data/com.bassquake.vr.ps3earth/files` over USB. The app finds it there
+   within a few seconds.
 
 ## Build on Windows
 
@@ -65,6 +90,25 @@ The first line allows scripts in this PowerShell window only.
 The program is `build\windows-x64\bin\ps3-earth-visualizer.exe`. Add `-Arch arm64` to build for arm64, and `-Package` to make a
 zip to share. The zip leaves out everything made from `earth.qrc`; `build\windows-x64\bin` has it all, so do not share that.
 
+## Build for Android
+
+This is done on Windows, with the same `toolchain` folder. Install Android Studio, and in its SDK Manager **Android SDK Platform
+35**, the **NDK**, the **Build-Tools** and the **Platform-Tools**. Then run:
+
+```powershell
+.\build_android.ps1
+```
+
+The app is `build\android\ps3-earth-v<version>-android.apk`, for arm64-v8a and armeabi-v7a. None of Sony's files are in it.
+`-Abi x86_64` builds for the emulator instead, and `-Test` makes an app of its own that can be installed next to the released one. It is signed with this PC's debug key, which is only for testing.
+
+For a release, make a key of your own once with `.\make_android_key.ps1`, then add `-Release` when building. Keep a copy of the key and
+its password somewhere safe, because updates must be signed with the same one.
+
+For the VR app, run `.\build_android.ps1 -Vr`. It makes `build\android\ps3-earth-v<version>-android-vr.apk`, for arm64-v8a only, and
+needs **Android SDK Platform 36** or later. It uses a preview version of SDL, 3.5.2, and the Khronos OpenXR loader; the other
+builds stay on the stable SDL.
+
 ## Build on Linux
 
 1. Do steps 1 and 2 above on a Windows PC, then copy the whole project folder to Linux, without `build` and `toolchain`.
@@ -92,15 +136,34 @@ without the files made from `earth.qrc`.
 | **L** | Each shot's own look, or the main look |
 | **B** / **E** | Glow / automatic exposure on and off |
 | **F** | Fullscreen on and off |
+| **P** | Save the file for the Android app |
 | **Esc** | Leave fullscreen, or quit |
 
 To start with the show in fullscreen, run `ps3-earth-visualizer --show --fullscreen`. With `-d`, the window title also shows the scene
 (for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
+On Android, tap the picture to show or hide the buttons, drag to look around and pinch to zoom. **Sharper** draws in 1080 lines
+instead of 720, which is slower.
+
+In the VR app, point at the panel and pull the trigger to press a button. **A** or **X** goes to the next shot, and **B** or **Y** shows or
+hides the panel. The left stick moves you around the Earth; the right stick changes the distance and moves the sun.
+
+**Settings** on the panel has these, which the app remembers:
+
+| Setting | Does |
+|---|---|
+| **Refresh rate** | Any rate that the headset offers; 72 Hz at first |
+| **Render scale** | 75% to 150% of the size the headset recommends; more is sharper and slower; 125% at first |
+| **Anti-aliasing** | Off, FXAA or FXAA strong: smooths jagged edges, such as Earth's bright rim; off at first |
+| **Frame rate** | Shows or hides a counter at the top of what you see; hidden at first |
+
 ## Status
 
 Tested on Windows x64 and Linux x64. Linux arm64 has only been run under emulation, and Windows arm64 builds but has not
-been run. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments in the source say which.
+been run. The Android app has been run on a Galaxy S7 with Android 8, at 30 to 40 frames per second, in the
+emulator, and in a window on a Quest 3. The VR app runs at 72 frames per second on a Quest 3 in all 30 shots; it
+has not been run on a Pico. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments
+in the source say which.
 
 ## License
 

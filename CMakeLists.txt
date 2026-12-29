@@ -6,6 +6,7 @@
 #   Windows:  build.ps1 [-Arch x64|arm64]     (uses the portable tools in toolchain/)
 #   Linux:    cmake --preset linux && cmake --build --preset linux
 #             (linux-arm64 instead of linux builds for arm64 on an x64 machine; see cmake/linux-arm64.cmake)
+#   Android:  build_android.ps1               (on Windows, with the SDK and NDK from Android Studio)
 #   cpack --preset <name> then makes a zip or tar.gz that runs from any folder.
 #
 # Linux needs CMake 3.25 and a C++17 compiler. An installed SDL 3.4 or later is used if there is one. Otherwise SDL
@@ -17,7 +18,7 @@
 # To run, it needs a Vulkan driver (mesa-vulkan-drivers, or the graphics card's own).
 
 cmake_minimum_required(VERSION 3.25)
-project(PS3Earth VERSION 0.3 LANGUAGES C CXX)   # the release version, shown in the window title and package names
+project(PS3Earth VERSION 0.4 LANGUAGES C CXX)   # the release version, shown in the window title and package names
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
@@ -26,7 +27,16 @@ endif()
 # ---- SDL ----
 
 option(EARTH_SYSTEM_SDL "Use an installed SDL3 when there is one" ON)
+option(EARTH_VR "Build the version for VR headsets (Android only; see build_android.ps1 -Vr)" OFF)
 set(SDL_RELEASE 3.4.22)
+set(SDL_HASH a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8)
+set(SDL_TAG release-${SDL_RELEASE})
+if(EARTH_VR)   # needs OpenXR in SDL, which 3.6 will have. Until then this is a preview of it.
+    set(EARTH_SYSTEM_SDL OFF)
+    set(SDL_RELEASE 3.5.2)
+    set(SDL_HASH 0facef0c3e32161e71c14e353ed6367c9e7698e7340880865b400c5619a3a261)
+    set(SDL_TAG preview-${SDL_RELEASE})
+endif()
 if(EARTH_SYSTEM_SDL)
     find_package(SDL3 3.4 CONFIG QUIET COMPONENTS SDL3-shared)
 endif()
@@ -35,7 +45,7 @@ if(SDL3_FOUND)
 else()
     set(archive "${CMAKE_SOURCE_DIR}/toolchain/SDL3-${SDL_RELEASE}.zip")
     if(NOT EXISTS "${archive}")
-        set(archive "https://github.com/libsdl-org/SDL/releases/download/release-${SDL_RELEASE}/SDL3-${SDL_RELEASE}.zip")
+        set(archive "https://github.com/libsdl-org/SDL/releases/download/${SDL_TAG}/SDL3-${SDL_RELEASE}.zip")
     endif()
     message(STATUS "Building SDL from ${archive}")
     set(SDL_SHARED ON CACHE BOOL "" FORCE)
@@ -43,13 +53,17 @@ else()
     set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
     include(FetchContent)
     FetchContent_Declare(SDL3 URL "${archive}"
-        URL_HASH SHA256=a1835e60125cce9a84ebc6f8cc45895b548d6d4303ff6a35567440b21d3d0fe8)
+        URL_HASH SHA256=${SDL_HASH})
     FetchContent_MakeAvailable(SDL3)
 endif()
 
 # ---- the program ----
 
-add_executable(globe src/main.cpp)
+if(ANDROID)   # the app loads the program as a library; build_android.ps1 makes the APK
+    add_library(globe SHARED src/main.cpp)
+else()
+    add_executable(globe src/main.cpp)
+endif()
 set_source_files_properties(src/main.cpp PROPERTIES COMPILE_DEFINITIONS "EARTH_VERSION=\"${PROJECT_VERSION}\"")
 if(WIN32)   # the icon and version that Explorer shows
     configure_file(src/globe.rc.in globe.rc @ONLY)
@@ -72,6 +86,23 @@ else()
 endif()
 if(MINGW)
     target_link_options(globe PRIVATE -static)   # compiler runtime only; SDL stays a DLL
+endif()
+if(ANDROID)
+    set_target_properties(globe PROPERTIES OUTPUT_NAME main)
+    if(EARTH_VR)
+        # The OpenXR headers, and its loader, which build_android.ps1 puts in the APK. SDL loads that by itself.
+        set(openxr openxr_loader_for_android-1.1.65.aar)
+        set(archive "${CMAKE_SOURCE_DIR}/toolchain/${openxr}")
+        if(NOT EXISTS "${archive}")
+            set(archive "https://github.com/KhronosGroup/OpenXR-SDK-Source/releases/download/release-1.1.65/${openxr}")
+        endif()
+        FetchContent_Declare(openxr URL "${archive}" DOWNLOAD_NAME openxr.zip
+            URL_HASH SHA256=a298c326085b09181c85235fb04d37510939bd30938ed4322c093c09780e8643)
+        FetchContent_MakeAvailable(openxr)
+        target_include_directories(globe SYSTEM PRIVATE "${openxr_SOURCE_DIR}/prefab/modules/headers/include")
+        target_compile_definitions(globe PRIVATE EARTH_VR)
+    endif()
+    return()
 endif()
 if(WIN32)
     add_custom_command(TARGET globe POST_BUILD
@@ -124,15 +155,15 @@ set(shader_formats spv)            # Vulkan
 if(WIN32)
     list(APPEND shader_formats dxil)   # Direct3D 12
 endif()
-foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCopy lib/gaia/Sun lib/gaia/Moon lib/atm/atm tone exposure
-        lib/glutils/Gaussian lib/glutils/GlareSourcePre lib/glutils/BloomCone lib/glutils/AccGlare lib/glutils/ToneMerge)
+foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCopy lib/gaia/Sun lib/gaia/Moon lib/atm/atm tone exposure ui bright merge
+        lib/glutils/Gaussian lib/glutils/BloomCone lib/glutils/AccGlare lib/glutils/ToneMerge)
     set(folder "${CMAKE_SOURCE_DIR}/shaders")
-    if(shader MATCHES "^(tone|exposure)$")
+    if(shader MATCHES "^(tone|exposure|ui|bright|merge)$")
         set(folder "${CMAKE_SOURCE_DIR}/src/shaders")
     endif()
     foreach(stage vert frag)
         set(name "${shader}.${stage}")
-        if(stage STREQUAL "vert" AND shader MATCHES "glutils|exposure|StarsCopy" AND NOT shader MATCHES "Gaussian")
+        if(stage STREQUAL "vert" AND shader MATCHES "glutils|exposure|^(ui|bright|merge)$|StarsCopy" AND NOT shader MATCHES "Gaussian")
             continue()   # these are used with Gaussian.vert, tone.vert or TiledStars.vert
         endif()
         stage_file("${folder}/${name}.layout" "shaders/${name}.layout")

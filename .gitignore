@@ -1,6 +1,11 @@
 # Downloaded tools
 /toolchain/
 
+# Keys for signing the Android apps. Never publish these.
+*.jks
+*.keystore
+*.p12
+
 # Made by build.ps1
 /build/
 
@@ -12,4 +17,5 @@
 /shaders/
 /textures/
 /camera/
+ps3-earth-android*.dat
 comparisons/

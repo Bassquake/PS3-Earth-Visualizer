@@ -47,6 +47,7 @@ Space       pause
 L           each shot's own look, or the main look
 B, E        glow, automatic exposure on and off
 F           fullscreen on and off
+P           save the file that the Android app asks for (it has Sony's files in it, so do not share it)
 Esc         leave fullscreen, or quit
 
 Start it with --show --fullscreen to go straight to the show, or with -d for debug information in the window title.

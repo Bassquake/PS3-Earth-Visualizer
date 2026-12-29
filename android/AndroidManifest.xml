@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- build_android.ps1 adds the version and the Android versions it works on. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.bassquake.ps3earth"
+    android:installLocation="auto">
+
+    <!-- Needed, but a device without it can still install the app, which then says so. -->
+    <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400003" android:required="false" />
+    <!-- Headsets and TVs have no touch screen. -->
+    <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+
+    <!-- No backup: the app's files are made from the user's own PS3 firmware and should stay on the device. -->
+    <application
+        android:label="PS3 Earth"
+        android:icon="@mipmap/ic_launcher"
+        android:allowBackup="false"
+        android:appCategory="video"
+        android:extractNativeLibs="true"
+        android:hardwareAccelerated="true"
+        android:theme="@android:style/Theme.NoTitleBar.Fullscreen">
+
+        <activity
+            android:name=".EarthActivity"
+            android:exported="true"
+            android:launchMode="singleInstance"
+            android:alwaysRetainTaskState="true"
+            android:screenOrientation="sensorLandscape"
+            android:resizeableActivity="true"
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|keyboard|keyboardHidden|navigation">
+            <!-- The size of the window in a headset -->
+            <layout android:defaultWidth="1280dp" android:defaultHeight="720dp" android:gravity="center" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

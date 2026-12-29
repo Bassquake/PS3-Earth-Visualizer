@@ -1,0 +1,4 @@
+sampler picture 0
+sampler glow 1
+uniform params 0 1
+slots 1

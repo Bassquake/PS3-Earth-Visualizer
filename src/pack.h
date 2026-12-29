@@ -22,7 +22,7 @@ constexpr const char* LastFile = "camera/main.path";   // its presence means tha
 // Shaders that come with the program.
 inline bool own(const std::string& name)
 {
-    for (const char* start : { "shaders/tone.", "shaders/exposure.", "shaders/ui.", "shaders/bright.", "shaders/merge." }) if (name.rfind(start, 0) == 0) return true;
+    for (const char* start : { "shaders/tone.", "shaders/exposure.", "shaders/ui.", "shaders/bright.", "shaders/merge.", "shaders/stars." }) if (name.rfind(start, 0) == 0) return true;
     return false;
 }
 

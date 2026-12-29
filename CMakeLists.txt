@@ -158,15 +158,15 @@ set(shader_formats spv)            # Vulkan
 if(WIN32)
     list(APPEND shader_formats dxil)   # Direct3D 12
 endif()
-foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCopy lib/gaia/Sun lib/gaia/Moon lib/atm/atm tone exposure ui bright merge
+foreach(shader lib/gaia/CubeEarthLayer lib/gaia/TiledStars lib/gaia/TiledStarsCopy lib/gaia/Sun lib/gaia/Moon lib/atm/atm tone exposure ui bright merge stars
         lib/glutils/Gaussian lib/glutils/BloomCone lib/glutils/AccGlare lib/glutils/ToneMerge)
     set(folder "${CMAKE_SOURCE_DIR}/shaders")
-    if(shader MATCHES "^(tone|exposure|ui|bright|merge)$")
+    if(shader MATCHES "^(tone|exposure|ui|bright|merge|stars)$")
         set(folder "${CMAKE_SOURCE_DIR}/src/shaders")
     endif()
     foreach(stage vert frag)
         set(name "${shader}.${stage}")
-        if(stage STREQUAL "vert" AND shader MATCHES "glutils|exposure|^(ui|bright|merge)$|StarsCopy" AND NOT shader MATCHES "Gaussian")
+        if(stage STREQUAL "vert" AND shader MATCHES "glutils|exposure|^(ui|bright|merge|stars)$|StarsCopy" AND NOT shader MATCHES "Gaussian")
             continue()   # these are used with Gaussian.vert, tone.vert or TiledStars.vert
         endif()
         stage_file("${folder}/${name}.layout" "shaders/${name}.layout")

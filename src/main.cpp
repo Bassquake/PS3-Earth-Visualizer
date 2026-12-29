@@ -1293,6 +1293,7 @@ public:
         PipelineOptions table{ HdrFormat };
         table.vertexShader = "shaders/tone";
         exposureTable.init(gpu, "shaders/exposure", table);
+        widerStars.init(gpu, "shaders/stars", table);
         exposure.init(gpu);
 
         smooth = gpu.createSampler(SDL_GPU_FILTER_LINEAR, SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE);
@@ -1352,6 +1353,10 @@ private:
         exposure.update(seconds);
         updateExposureTable(cmd);
         stopwatch.step(gpu, cmd, "exposure table");
+#ifndef EARTH_VR
+        const float wider = std::clamp(1080.0f / h, 1.0f, 2.0f);   // stars get no fewer pixels than on a 1080p screen, down to 540 lines
+        if (wider != starWidth) { starWidth = wider; starsOld = true; }
+#endif
         if (starsOld) updateStars(cmd);
         Uint64 start = SDL_GetTicksNS();
         copyPass = SDL_BeginGPUCopyPass(cmd);
@@ -1415,7 +1420,7 @@ private:
     bool cycling = true;   // draws the next picture on another texture while the GPU is still busy with this one
     Gpu& gpu;
     SDL_GPUTextureFormat depthFormat = SDL_GPU_TEXTUREFORMAT_D16_UNORM;
-    Pipeline earth, halo, stars, starLight, sunDisc, moon, tone, exposureTable;
+    Pipeline earth, halo, stars, starLight, widerStars, sunDisc, moon, tone, exposureTable;
     Bloom bloom;
     Look look;
     SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_INVALID;   // of the finished picture
@@ -1424,7 +1429,7 @@ private:
     SDL_GPUSampler *smooth = nullptr, *repeat = nullptr, *nearest = nullptr, *surface = nullptr;
     SDL_GPUTexture *hdrColour = nullptr, *hdrDepth = nullptr, *toned = nullptr;
     SDL_GPUTexture *expose0 = nullptr, *expose1 = nullptr, *noise = nullptr;
-    SDL_GPUTexture *starTile = nullptr, *litStars = nullptr, *disc = nullptr, *smallDisc = nullptr, *moonMap = nullptr, *black = nullptr;
+    SDL_GPUTexture *starTile = nullptr, *litStars = nullptr, *wideStars = nullptr, *disc = nullptr, *smallDisc = nullptr, *moonMap = nullptr, *black = nullptr;
     SDL_GPUTexture *ground[6], *specular[6], *clouds[6];
     Lookup earthIv, earthIe, spaceIv, specPow;
     SDL_GPUCopyPass* copyPass = nullptr;   // open while the lookups are updated
@@ -1530,9 +1535,12 @@ private:
         starTile = gpu.loadImage(root + "textures/stars.png", false);
         litStars = gpu.createTexture(StarTileSize, StarTileSize, HdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
         gpu.textures.push_back(litStars);
+        wideStars = gpu.createTexture(StarTileSize, StarTileSize, HdrFormat, SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER);
+        gpu.textures.push_back(wideStars);
     }
 
     static constexpr int StarTileSize = 1024;
+    float starWidth = 1;   // how many times as wide the stars are
 
     // Turns the star tile into light, texel by texel. Doing this before the tile is smoothed onto the sky, as Sony's
     // TiledStarsCopy shader shows, keeps the stars round: the brightness curve is so steep that it would otherwise
@@ -1555,6 +1563,14 @@ private:
         SDL_GPURenderPass* pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
         starLight.apply(cmd, pass);
         starSquare.draw(pass);
+        SDL_EndGPURenderPass(pass);
+        if (starWidth <= 1) return;
+        widerStars.fp.set("params", { starWidth, 1.0f / StarTileSize });
+        widerStars.set("stars", litStars, nearest);
+        t.texture = wideStars;
+        pass = SDL_BeginGPURenderPass(cmd, &t, 1, nullptr);
+        widerStars.apply(cmd, pass);
+        SDL_DrawGPUPrimitives(pass, 3, 1, 0, 0);
         SDL_EndGPURenderPass(pass);
     }
 
@@ -1987,7 +2003,7 @@ private:
     void drawStars(SDL_GPUCommandBuffer* cmd, SDL_GPURenderPass* pass, const View& v, Mat4 sky)
     {
         sky[2] = { 0, 0, 0, 0 };   // depth is not used
-        stars.set("_CopyTex", litStars, repeat);
+        stars.set("_CopyTex", starWidth > 1 ? wideStars : litStars, repeat);
         stars.set("preexpose_Noise", noise, nearest);
         // In this world Earth stands still and the sun goes round, so the stars turn with the sun.
         float c = 1, s = 0, r = std::hypot(v.sun.x, v.sun.y);

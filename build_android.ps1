@@ -97,7 +97,7 @@ foreach ($a in $Abi) {
 
 # ---- files inside the app: only our own ----
 
-foreach ($shader in 'tone.vert', 'tone.frag', 'exposure.frag', 'ui.frag', 'bright.frag', 'merge.frag') {
+foreach ($shader in 'tone.vert', 'tone.frag', 'exposure.frag', 'ui.frag', 'bright.frag', 'merge.frag', 'stars.frag') {
     foreach ($type in 'spv', 'layout') { Copy-Item "$PSScriptRoot\src\shaders\$shader.$type" "$stage\assets\shaders" }
 }
 $parts = if ($Vr) { "$out\vr-$($Abi[0])\_deps" } else { "$out\$($Abi[0])\_deps" }
@@ -148,7 +148,7 @@ try {
     $zip = [IO.Compression.ZipFile]::OpenRead("$stage\plain.apk")
     try {
         $strange = @($zip.Entries | ForEach-Object { $_.FullName } | Where-Object {
-            $_ -notmatch '^(AndroidManifest\.xml|resources\.arsc|classes\.dex|res/.*(icon\.png|ic_launcher\.xml)|lib/[^/]+/lib(main|SDL3|openxr_loader)\.so|assets/licenses/[^/]+\.txt|assets/shaders/(tone|exposure|ui|bright|merge)\.(vert|frag)\.(spv|layout))$' })
+            $_ -notmatch '^(AndroidManifest\.xml|resources\.arsc|classes\.dex|res/.*(icon\.png|ic_launcher\.xml)|lib/[^/]+/lib(main|SDL3|openxr_loader)\.so|assets/licenses/[^/]+\.txt|assets/shaders/(tone|exposure|ui|bright|merge|stars)\.(vert|frag)\.(spv|layout))$' })
     }
     finally { $zip.Dispose() }
     if ($strange) { throw "the APK has files that do not belong in it: $($strange -join ', ')" }

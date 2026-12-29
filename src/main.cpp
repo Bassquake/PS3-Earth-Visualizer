@@ -1210,11 +1210,18 @@ Face cubeFace(int i)
     return { { 0, 0, 1 }, fromLonLat(-45, 0), fromLonLat(-135, 0) };
 }
 
+// How bright the stars are; 1 is as on a PS3, which is hard to see on a screen but fine in a headset.
+#ifdef EARTH_VR
+constexpr float StarBrightness = 1;
+#else
+constexpr float StarBrightness = 2;
+#endif
+
 class Scene
 {
 public:
     Uint64 atmosphereTime = 0;   // nanoseconds spent on the scattering tables
-    float starBrightness = 1;    // Sony's presets range from 0 to 10
+    float starBrightness = StarBrightness;   // Sony's presets range from 0 to 10
     float moonSize = 1;          // 1 is its true size
     bool showMoon = false;
     bool glow = true;
@@ -2861,7 +2868,7 @@ int run(int argc, char** argv)
     [[maybe_unused]] bool drawnMenu = false;     // the menu that other systems than Windows have
     bool debug = false, info = false, glow = true, fullscreen = false, measure = false, eyes = false;
     int w = 1280, h = 720;
-    float starBrightness = 1, exposure = 0, moonSize = 1;
+    float starBrightness = StarBrightness, exposure = 0, moonSize = 1;
     bool showMoon = false;   // unless one of its options is given, or the user wants it
     // For a headset; 0 or -1 for what was chosen in the app
     [[maybe_unused]] float detail = 0;       // the share of its recommended size to draw in

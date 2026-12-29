@@ -286,6 +286,21 @@ private:
     const ui_element_instance_callback_ptr callback;
     bool dragging = false;
     POINT from{};            // where the mouse was last
+    POINT seen{ -1, -1 };    // the same, also without dragging
+    ULONGLONG moved = 0;     // when it was moved
+    bool idle = false;       // it is over the picture and has not moved for a while, so it is hidden
+
+    // Hides the mouse pointer over the free camera when nobody has moved it for three seconds.
+    void hidePointer(HWND w)
+    {
+        if (!canDrag(w)) { idle = false; return; }
+        POINT at;
+        if (idle || dragging || GetTickCount64() - moved < 3000 || !GetCursorPos(&at)) return;
+        const HWND under = WindowFromPoint(at);
+        if (under != w && !IsChild(w, under)) return;   // over a menu or another window
+        idle = true;
+        SetCursor(nullptr);
+    }
 
     static LRESULT CALLBACK message(HWND w, UINT m, WPARAM wp, LPARAM lp)
     {
@@ -311,16 +326,19 @@ private:
     {
         switch (m)
         {
-        case WM_CREATE: engine::add(w); SetTimer(w, 1, 20000, nullptr); return 0;
+        case WM_CREATE: engine::add(w); SetTimer(w, 1, 20000, nullptr); SetTimer(w, 2, 500, nullptr); return 0;
         case WM_DESTROY: engine::remove(w); return 0;
         case WM_ERASEBKGND: return 1;
         case WM_PAINT: paint(w); return 0;
         case WM_SIZE: case engine::Changed: InvalidateRect(w, nullptr, FALSE); return 0;
-        case WM_TIMER: if (fullscreen(w)) SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED); return 0;
+        case WM_TIMER:
+            if (wp == 2) hidePointer(w);
+            else if (fullscreen(w)) SetThreadExecutionState(ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
+            return 0;
         case WM_GETDLGCODE: return DLGC_WANTALLKEYS;
         case WM_SETCURSOR:
             if (LOWORD(lp) != HTCLIENT || engine::info().status != engine::Status::Running) break;
-            if (canDrag(w)) SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+            if (canDrag(w)) SetCursor(idle ? nullptr : LoadCursorW(nullptr, IDC_ARROW));
             else if (fullscreen(w)) SetCursor(nullptr);
             else break;
             return TRUE;
@@ -331,9 +349,17 @@ private:
             SetCapture(w);
             SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
             dragging = true;
+            idle = false;
             from = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
             return 0;
         case WM_MOUSEMOVE:
+            // Windows also sends this when the mouse has not moved
+            if (GET_X_LPARAM(lp) != seen.x || GET_Y_LPARAM(lp) != seen.y)
+            {
+                seen = { GET_X_LPARAM(lp), GET_Y_LPARAM(lp) };
+                moved = GetTickCount64();
+                if (idle) { idle = false; if (canDrag(w)) SetCursor(LoadCursorW(nullptr, IDC_ARROW)); }
+            }
             if (dragging)
             {
                 RECT r;
@@ -344,7 +370,7 @@ private:
                 from = to;
             }
             return 0;
-        case WM_LBUTTONUP: if (dragging) ReleaseCapture(); return 0;
+        case WM_LBUTTONUP: moved = GetTickCount64(); if (dragging) ReleaseCapture(); return 0;
         case WM_CAPTURECHANGED: dragging = false; return 0;
         case WM_MOUSEWHEEL:
             if (!canDrag(w)) break;

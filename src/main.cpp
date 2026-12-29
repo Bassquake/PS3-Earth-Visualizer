@@ -2319,9 +2319,9 @@ struct State
     // What is on screen, for the debug title.
     std::string scene() const
     {
-        if (mode == Show) return "shot " + shotName(shot);
-        if (mode == Path) return "continuous 3 minute flight";
-        return sony >= 0 ? "view " + std::to_string(sony) : "free camera";
+        if (mode == Show) return "Shot " + shotName(shot);
+        if (mode == Path) return "Continuous 3 minute flight";
+        return sony >= 0 ? "View " + std::to_string(sony) : "Drag view";
     }
 
     void play(Mode m, int which = 0)
@@ -2347,7 +2347,7 @@ struct State
 
     void showView(int view) { mode = Free; sony = view; still = false; }
 
-    // The free camera is on. With a mouse, only then does dragging do anything.
+    // The free camera is on. Only then do dragging, pinching and the sticks in VR do anything.
     bool isFree() const { return mode == Free && sony < 0; }
 
     // The free camera, from the picture that is on screen
@@ -3150,6 +3150,7 @@ int run(int argc, char** argv)
     const Uint64 ButtonTime = 6000000000;                   // how long they stay
     Uint64 buttonsUntil = last + ButtonTime;
     bool moveSun = false;
+    auto sceneName = [&] { return state.isFree() && moveSun ? std::string("Drag sun") : state.scene(); };
     int rate = 0;
 
     // The size to draw in, for a window of w by h pixels
@@ -3222,16 +3223,15 @@ int run(int argc, char** argv)
                 }
                 else
                 {
-                    std::vector<std::pair<int, std::string>> buttons = { { Show, "30 Shots" } };
+                    std::vector<std::pair<int, std::string>> buttons = { { Show, "30 Shots" }, { Path, "Flight" } };
                     if (state.mode == State::Show || (state.still && state.shots)) buttons.push_back({ Next, "Next" });
-                    buttons.push_back({ Path, "Flight" });
-                    if (state.mode != State::Free) buttons.push_back({ Free, "Free" });
-                    else buttons.push_back({ Sun, moveSun ? "Move view" : "Move sun" });
+                    buttons.push_back({ Free, "Drag" });
+                    if (state.isFree()) buttons.push_back({ Sun, moveSun ? "Move view" : "Move sun" });
                     if (!state.still) buttons.push_back({ Pause, state.spin ? "Pause" : "Play" });
                     buttons.push_back({ Settings, "Settings" });
-                    overlay.setButtons(buttons);
+                    overlay.setButtons(buttons, state.isFree() ? Free : -1);
                 }
-                overlay.lines = { state.scene() + "   " + std::to_string(rate) + " fps   " + std::to_string(sw) + "x" + std::to_string(sh) };
+                overlay.lines = { sceneName() + "   " + std::to_string(rate) + " fps   " + std::to_string(sw) + "x" + std::to_string(sh) };
                 overlay.draw(cmd, target, fingers.pressed, false);
             }
             if (menu.open) menu.draw(cmd, target, w, h);
@@ -3248,9 +3248,9 @@ int run(int argc, char** argv)
             frames = 0;
             scene.atmosphereTime = 0;
         }
-        if (info && (count || shown != state.scene()))   // once a second, and at once when the scene changes
+        if (info && (count || shown != sceneName()))   // once a second, and at once when the scene changes
         {
-            shown = state.scene();
+            shown = sceneName();
             std::string title = std::string(AppName) + " - " + shown;
             if (state.mode != State::Free) title += " at " + std::to_string(int(state.time)) + " of " + std::to_string(int(state.path.length())) + " s";
             SDL_SetWindowTitle(window, (title + stats).c_str());
@@ -3398,7 +3398,7 @@ int run(int argc, char** argv)
             case Show: state.play(State::Show); state.spin = cut = true; break;
             case Next: state.next(); state.spin = cut = true; break;
             case Path: state.play(State::Path); state.spin = cut = true; break;
-            case Free: state.goFree(); break;
+            case Free: if (state.still) { state.leaveFree(); cut = true; } else state.goFree(); moveSun = false; break;
             case Sun: moveSun = !moveSun; break;
             case Pause: state.spin = !state.spin; break;
             case Settings: settingsOpen = true; break;
@@ -3415,13 +3415,13 @@ int run(int argc, char** argv)
                 if (!out.flush()) SDL_Log("the settings could not be saved");
             }
             if (now >= buttonsUntil) settingsOpen = false;
-            if (fingers.dragX != 0 || fingers.dragY != 0)
+            if (state.isFree() && (fingers.dragX != 0 || fingers.dragY != 0))
             {
                 if (moveSun && state.mode == State::Free)
                     state.dragSun(fingers.dragX, fingers.dragY);
                 else state.drag(fingers.dragX, fingers.dragY);
             }
-            state.zoom(fingers.zoom);
+            if (state.isFree()) state.zoom(fingers.zoom);
             fingers.begin();
         }
         frame(now);

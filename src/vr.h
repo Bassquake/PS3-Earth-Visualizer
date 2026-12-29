@@ -50,6 +50,7 @@ struct Settings
     int smoothing = -1;     // of jagged edges, from 0 to 2, or -1 for the usual, 0
     bool counter = false;   // shows the frame rate
     bool moon = false;      // shows the moon
+    int invert = 0;         // the sticks: 1 and 2 for the left one's x and y, 4 and 8 for the right one's
 
     static std::string file() { return root + "vr_settings.txt"; }
 
@@ -65,6 +66,7 @@ struct Settings
             if (name == "smoothing" && smoothing < 0) smoothing = std::clamp(value, 0, 2);
             if (name == "counter" && value) counter = true;
             if (name == "moon" && value) moon = true;
+            if (name == "inverted") invert = value & 15;   // "invert" was for sticks that went the other way sideways
         }
         if (!refresh) refresh = 72;   // if the headset has it
         if (!scale) scale = 125;
@@ -73,7 +75,7 @@ struct Settings
     void save() const
     {
         std::ofstream out(file());
-        out << "refresh " << refresh << "\nscale " << scale << "\nsmoothing " << smoothing << "\ncounter " << int(counter) << "\nmoon " << int(moon) << "\n";
+        out << "refresh " << refresh << "\nscale " << scale << "\nsmoothing " << smoothing << "\ncounter " << int(counter) << "\nmoon " << int(moon) << "\ninverted " << invert << "\n";
         if (!out.flush()) SDL_Log("headset: the settings could not be saved");
     }
 };
@@ -535,9 +537,9 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
     counter.resize(Session::CounterW, Session::CounterH, 140, 24);
     counter.top = 8;
     static Uint32 chosen = SDL_RegisterEvents(1);
-    enum { Show, Next, Path, Free, Pause, Choose, Options, Back, Quit, Counter, Moon, Refresh = 1000, Scale = 2000, Smooth = 3000 };   // the last three plus a value
+    enum { Show, Next, Path, Free, Sun, Pause, Choose, Options, Back, Quit, Counter, Moon, Sticks, Invert = 100, Refresh = 1000, Scale = 2000, Smooth = 3000 };   // the last four plus a value
     enum { Setup, Loading, Playing } stage = exists(root + pack::LastFile) ? Loading : Setup;
-    bool visible = true, placed = false, waiting = false, cut = true, options = false;   // options: the panel shows the settings
+    bool visible = true, placed = false, waiting = false, cut = true, options = false, sticks = false, moveSun = false;   // options: the panel shows the settings; sticks: those of the sticks; moveSun: the sticks move the sun, not the view
     int hand = 1, pressed = -1, rate = 0, frames = 0, loading = 0;
     float shown = 0, untilCheck = 0, counted = 0;   // seconds
     std::string problem;
@@ -617,9 +619,14 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
             if (tapped == Show) { state.play(State::Show); state.spin = cut = true; }
             if (tapped == Next || xr.next) { state.next(); state.spin = cut = true; }
             if (tapped == Path) { state.play(State::Path); state.spin = cut = true; }
-            if (tapped == Free) state.goFree();
+            if (tapped == Free) { if (state.still) { state.leaveFree(); cut = true; } else state.goFree(); moveSun = false; }
+            if (tapped == Sun) moveSun = !moveSun;
             if (tapped == Pause && !state.still) state.spin = !state.spin;
-            if (tapped == Options || tapped == Back) options = tapped == Options;
+            if (tapped == Options) { options = true; sticks = false; }
+            if (tapped == Sticks) sticks = true;
+            if (tapped == Back) { if (sticks) sticks = false; else options = false; }
+            const bool inverted = tapped >= Invert && tapped < Invert + 4;
+            if (inverted) settings.invert ^= 1 << (tapped - Invert);
             if (tapped == Quit) xr.leave();
             if (tapped == Counter) settings.counter = !settings.counter;
             if (tapped == Moon) settings.moon = !settings.moon;
@@ -627,13 +634,14 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
             if (tapped >= Smooth) settings.smoothing = tapped - Smooth;
             else if (tapped >= Scale) settings.scale = tapped - Scale;
             else if (tapped >= Refresh) { settings.refresh = tapped - Refresh; xr.setRate(settings.refresh); }
-            if (tapped == Counter || tapped == Moon || tapped >= Refresh) settings.save();
-            const auto &left = xr.hands[0], &right = xr.hands[1];
-            if (left.x != 0 || left.y != 0 || right.x != 0 || right.y != 0)
+            if (tapped == Counter || tapped == Moon || inverted || tapped >= Refresh) settings.save();
+            const auto way = [&](int bit) { return settings.invert & bit ? -1.0f : 1.0f; };
+            const SDL_FPoint left{ xr.hands[0].x * way(1), xr.hands[0].y * way(2) }, right{ xr.hands[1].x * way(4), xr.hands[1].y * way(8) };
+            if (state.isFree() && moveSun) state.dragSun(-(left.x + right.x) * 40 * dt / 216, -(left.y + right.y) * 20 * dt / 72);   // either stick
+            else if (state.isFree() && (left.x != 0 || left.y != 0 || right.x != 0 || right.y != 0))
             {
-                state.drag(-left.x * 40 * dt / 86, left.y * 40 * dt / 86, false);
-                state.dragSun(right.x * 40 * dt / 216, 0);
-                state.zoom(std::pow(0.4f, right.y * dt));
+                state.drag((left.x + right.x) * 40 * dt / 86, right.y * 40 * dt / 86, false);
+                state.zoom(std::pow(0.4f, left.y * dt));
             }
             if (state.advance(dt)) cut = true;
             scene.fade = state.fade();
@@ -654,7 +662,15 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
         }
         if (visible)
         {
-            if (stage == Playing && options)
+            if (stage == Playing && options && sticks)
+            {
+                const auto on = [&](int i) { return (settings.invert >> i & 1) != 0; };
+                overlay.setRows({ { "Left stick", { { Invert, "Invert X", {}, on(0) }, { Invert + 1, "Invert Y", {}, on(1) } } },
+                                  { "Right stick", { { Invert + 2, "Invert X", {}, on(2) }, { Invert + 3, "Invert Y", {}, on(3) } } },
+                                  { "", { { Back, "Back", {} } } } });
+                overlay.lines = { "Sticks", "", "X is left and right, Y is up and down.", "Blue means inverted." };
+            }
+            else if (stage == Playing && options)
             {
                 std::vector<Overlay::Row> rows;
                 if (!xr.rates.empty())
@@ -666,16 +682,21 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
                 for (int s : { 75, 100, 125, 150 }) rows.back().buttons.push_back({ Scale + s, std::to_string(s) + "%", {}, s == settings.scale });
                 rows.push_back({ "Anti-aliasing", {} });
                 for (int s : { 0, 1, 2 }) rows.back().buttons.push_back({ Smooth + s, s == 0 ? "Off" : s == 1 ? "FXAA" : "FXAA strong", {}, s == settings.smoothing });
-                rows.push_back({ "Show", { { Counter, "Frame rate", {}, settings.counter }, { Moon, "Moon", {}, settings.moon }, { Back, "Back", {} }, { Quit, "Quit", {} } } });
+                rows.push_back({ "Show", { { Counter, "Frame rate", {}, settings.counter }, { Moon, "Moon", {}, settings.moon }, { Sticks, "Sticks", {} }, { Back, "Back", {} }, { Quit, "Quit", {} } } });
                 overlay.setRows(rows);
                 overlay.lines = { std::to_string(xr.w) + " x " + std::to_string(xr.h) + " for each eye, " + std::to_string(rate) + " frames per second",
                                   "If the picture stutters, choose less." };
             }
             else if (stage == Playing)
             {
-                overlay.setButtons({ { Show, "30 Shots" }, { Next, "Next" }, { Path, "Flight" }, { Free, "Free" }, { Pause, state.still ? "Still" : state.spin ? "Pause" : "Play" }, { Options, "Settings" } });
-                overlay.lines = { state.scene(), "", "Point here and pull the trigger to press a button.", "",
-                                  "A or X: next shot", "B or Y: show or hide this panel", "", "Left stick: move around the Earth", "Right stick: nearer, further, and the sun" };
+                const bool free = state.isFree();
+                std::pair<int, std::string> fifth{ Pause, state.spin ? "Pause" : "Play" };
+                if (free) fifth = { Sun, moveSun ? "Move view" : "Move sun" };
+                overlay.setButtons({ { Show, "30 Shots" }, { Path, "Flight" }, { Next, "Next" }, { Free, "Drag" }, fifth, { Options, "Settings" } }, free ? Free : -1);
+                overlay.lines = { free && moveSun ? "Drag sun" : state.scene(), "", "Point here and pull the trigger to press a button.", "",
+                                  "A or X: next shot", "B or Y: show or hide this panel", "",
+                                  !free ? "Press Drag to move the view or the sun with the sticks" : moveSun ? "Either stick: move the sun" : "Left stick: zoom in and out, and go around sideways",
+                                  free && !moveSun ? "Right stick: move around the Earth" : "" };
             }
             else if (stage == Setup)
             {

@@ -65,8 +65,8 @@ struct Overlay
         drawn = "?";
     }
 
-    // A row of buttons along the bottom, in the middle.
-    void setButtons(const std::vector<std::pair<int, std::string>>& wanted)
+    // A row of buttons along the bottom, in the middle. lit: the id of one that is on.
+    void setButtons(const std::vector<std::pair<int, std::string>>& wanted, int lit = -1)
     {
         const float gap = 6, high = 32;
         float whole = -gap;
@@ -78,7 +78,7 @@ struct Overlay
         for (const auto& b : wanted)
         {
             const float wide = b.second.size() * 8.0f + 16;
-            buttons.push_back({ b.first, b.second, { x, height - high - 12, wide, high } });
+            buttons.push_back({ b.first, b.second, { x, height - high - 12, wide, high }, b.first == lit });
             x += wide + gap;
         }
     }

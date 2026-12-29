@@ -186,11 +186,11 @@ A click with the right mouse button opens a menu with most of these; the ticked 
 The program starts in fullscreen; add `--window` to start in a window, and `--free` to start with a view of the whole Earth in the free camera instead of the 30 shots. With `-d`, it starts in a window whose title also shows the scene
 (for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
-On Android, tap the picture to show or hide the buttons (**30 Shots** and **Flight** do the same as **S** and **C**), drag to look around and pinch to zoom. **Settings**, which the app remembers, has
+On Android, tap the picture to show or hide the buttons (**30 Shots** and **Flight** do the same as **S** and **C**). Tap **Drag** first to drag the view or the sun and pinch to zoom; tap **Drag** again to go back to where the shot was. **Settings**, which the app remembers, has
 **Faster** (720 lines) or **Sharper** (1080 lines, slower), and **Moon**, which is hidden at first. **Quit** is there too.
 
 In the VR app, point at the panel and pull the trigger to press a button. **A** or **X** goes to the next shot, and **B** or **Y** shows or
-hides the panel. The left stick moves you around the Earth; the right stick changes the distance and moves the sun.
+hides the panel. After you press **Drag**, the left stick zooms in and out (up and down) and goes around the Earth sideways, and the right stick moves you around the Earth in any direction. **Move sun** makes both sticks move the sun instead. Press **Drag** again to go back to where the shot was.
 
 **Settings** on the panel has these, which the app remembers:
 
@@ -199,7 +199,7 @@ hides the panel. The left stick moves you around the Earth; the right stick chan
 | **Refresh rate** | Any rate that the headset offers; 72 Hz at first |
 | **Render scale** | 75% to 150% of the size the headset recommends; more is sharper and slower; 125% at first |
 | **Anti-aliasing** | Off, FXAA or FXAA strong: smooths jagged edges, such as Earth's bright rim; off at first |
-| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Quit** closes the app |
+| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Sticks** opens a page where each stick's X (left and right) and Y (up and down) can be inverted. **Quit** closes the app |
 
 ## Status
 

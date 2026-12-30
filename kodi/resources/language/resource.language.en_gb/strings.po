@@ -1,0 +1,66 @@
+msgid ""
+msgstr ""
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Language: en_GB\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+msgctxt "#30000"
+msgid "PS3 Earth"
+msgstr ""
+
+msgctxt "#30001"
+msgid "PS3 file (earth.qrc)"
+msgstr ""
+
+msgctxt "#30002"
+msgid "earth.qrc from your own PS3 firmware, in dev_flash/vsh/resource/qgl. It is only needed the first time."
+msgstr ""
+
+msgctxt "#30003"
+msgid "Show moon"
+msgstr ""
+
+msgctxt "#30004"
+msgid "Also show the moon."
+msgstr ""
+
+msgctxt "#30005"
+msgid "Star brightness"
+msgstr ""
+
+msgctxt "#30006"
+msgid "How bright the stars are. 2 is the normal brightness."
+msgstr ""
+
+msgctxt "#30007"
+msgid "Highest resolution"
+msgstr ""
+
+msgctxt "#30008"
+msgid "Choose a lower one if the picture is not smooth."
+msgstr ""
+
+msgctxt "#30010"
+msgid "720p"
+msgstr ""
+
+msgctxt "#30011"
+msgid "1080p"
+msgstr ""
+
+msgctxt "#30012"
+msgid "1440p"
+msgstr ""
+
+msgctxt "#30013"
+msgid "2160p (4K)"
+msgstr ""
+
+msgctxt "#30014"
+msgid "Next shot when the track changes"
+msgstr ""
+
+msgctxt "#30015"
+msgid "The picture fades out as the track ends. Not during the continuous 3 minute flight."
+msgstr ""

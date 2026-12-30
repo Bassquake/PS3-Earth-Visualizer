@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<settings version="1">
+  <section id="visualization.ps3earth">
+    <category id="earth" label="30000" help="">
+      <group id="files">
+        <setting id="qrc" type="path" label="30001" help="30002">
+          <level>0</level>
+          <default/>
+          <constraints>
+            <allowempty>true</allowempty>
+            <writable>false</writable>
+            <masking>.qrc</masking>
+            <sources>
+              <source>local</source>
+              <source>files</source>
+            </sources>
+          </constraints>
+          <control type="button" format="file">
+            <heading>30001</heading>
+          </control>
+        </setting>
+      </group>
+      <group id="picture">
+        <setting id="pertrack" type="boolean" label="30014" help="30015">
+          <level>0</level>
+          <default>true</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="moon" type="boolean" label="30003" help="30004">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
+        <setting id="stars" type="number" label="30005" help="30006">
+          <level>0</level>
+          <default>2</default>
+          <constraints>
+            <minimum>0</minimum>
+            <step>0.5</step>
+            <maximum>6</maximum>
+          </constraints>
+          <control type="slider" format="number">
+            <popup>false</popup>
+          </control>
+        </setting>
+        <setting id="height" type="integer" label="30007" help="30008">
+          <level>0</level>
+          <default>1080</default>
+          <constraints>
+            <options>
+              <option label="30010">720</option>
+              <option label="30011">1080</option>
+              <option label="30012">1440</option>
+              <option label="30013">2160</option>
+            </options>
+          </constraints>
+          <control type="spinner" format="string"/>
+        </setting>
+      </group>
+    </category>
+  </section>
+</settings>

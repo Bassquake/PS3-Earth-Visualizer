@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<addon id="visualization.ps3earth" version="@PROJECT_VERSION@.0" name="PS3 Earth" provider-name="Bassquake">
+  <requires>
+    <import addon="kodi.binary.global.main" minversion="2.0.0" version="2.0.2"/>
+    <import addon="kodi.binary.global.general" minversion="1.0.4" version="1.0.5"/>
+    <import addon="kodi.binary.global.gui" minversion="5.15.0" version="5.15.0"/>
+    <import addon="kodi.binary.instance.visualization" minversion="4.0.0" version="4.0.0"/>
+  </requires>
+  <extension point="xbmc.player.musicviz" library_windows="visualization.ps3earth.dll"/>
+  <extension point="xbmc.addon.metadata">
+    <platform>windows-x86_64</platform>
+    <license>GPL-2.0-or-later</license>
+    <source>https://github.com/Bassquake/PS3-Earth-Visualizer</source>
+    <summary lang="en_GB">The Earth from the PlayStation 3's music player</summary>
+    <description lang="en_GB">Shows the Earth as the PlayStation 3 did while it played music. It needs the file earth.qrc from your own PS3 firmware: choose it in the settings of this add-on.</description>
+    <assets>
+      <icon>resources/icon.png</icon>
+    </assets>
+  </extension>
+</addon>

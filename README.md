@@ -2,7 +2,7 @@
 
 ![Screenshot of PS3 Earth Visualizer.](https://github.com/Bassquake/PS3-Earth-Visualizer/blob/master/assets/screenshot-windows.jpg)
 
-A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, to Macs, to Android, and as a panel for foobar2000. It uses Sony's own shaders,
+A port of the PlayStation 3 Earth visualizer to Windows and Linux, on x64 and arm64, to Macs, to Android, as a panel for foobar2000 and as a visualization for Kodi. It uses Sony's own shaders,
 converted for Vulkan, Direct3D 12 and Metal, and Sony's camera paths and settings.
 
 This is an unofficial project and is not connected with Sony. 
@@ -104,6 +104,31 @@ shows both again; **Track details** in the menu switches each side by itself. Th
 The PS3's font for this is `SCE-PS3-RD-R-LATIN2.TTF` in `dev_flash\data\font`. If `earth.qrc` is still in its place in an unpacked
 firmware when you choose it, the panel finds the font too. Otherwise choose it with **Track details > Use the PS3's font** in the
 menu; without it, a font of Windows is used.
+
+### Kodi
+
+The Earth can also be a music visualization in [Kodi](https://kodi.tv) 21 on 64-bit Windows. It needs a graphics driver with Vulkan.
+
+1. In Kodi, choose **Settings > Add-ons > Install from zip file** and pick `ps3-earth-v<version>-kodi-windows-x64.zip`. Kodi
+   asks you to allow unknown sources first; you can turn that off again afterwards.
+2. In the settings of the add-on, **PS3 Earth**, set **PS3 file (earth.qrc)** to the `earth.qrc` from your own PS3 firmware. See
+   [Getting earth.qrc](#getting-earthqrc).
+3. Choose **PS3 Earth** in **Settings > Player > Music > Visualization**, play some music and open the full-screen view. The first
+   time, the add-on makes the files it needs and shows how far it is. After that it no longer needs `earth.qrc`.
+
+The add-on has these settings:
+
+| Setting | Does |
+|---|---|
+| **Next shot when the track changes** | The shot fades out as the track ends, and the next one starts with the next track; on at first |
+| **Show moon** | Shows the moon, which is hidden at first |
+| **Star brightness** | 2 at first |
+| **Highest resolution** | 720p to 2160p; 1080p at first. Choose a lower one if the picture is not smooth |
+
+Kodi's own buttons for the next and previous preset go to the next and previous shot, and its list of presets has the continuous 3 minute flight.
+
+To know when a track ends, the add-on needs **Settings > Services > Control > Allow remote control from applications on this
+system**, which is normally on. Without it, the shot fades out quickly once the track has changed.
 
 ## Build for Mac
 
@@ -223,6 +248,20 @@ folder of its own. Build the Windows version first, then:
 
 The result is `build\foobar2000\foo_ps3_earth-v<version>.fb2k-component`, which has none of Sony's files. The script remembers the
 folder of the SDK. The code is in [foobar2000](foobar2000).
+
+## Build for Kodi
+
+This needs Visual Studio with **Desktop development with C++**, CMake and DXC in `toolchain` and a finished build for Windows x64 as above, and the folder
+`xbmc/addons/kodi-dev-kit/include` from [Kodi's source](https://github.com/xbmc/xbmc/tree/21.3-Omega/xbmc/addons/kodi-dev-kit/include), of the version
+that you use. Then run:
+
+```powershell
+.\build_kodi.ps1 -DevKit "C:\path\to\kodi-dev-kit\include"
+```
+
+Without `-DevKit` it looks in `toolchain\kodi-dev-kit-21.3\include`. The result is
+`build\kodi\ps3-earth-v<version>-kodi-windows-x64.zip`, which has none of Sony's files. The code is in [kodi](kodi).
+
 ## Build on Linux
 
 1. Do steps 1 and 2 above on a Windows PC, then copy the whole project folder to Linux, without `build` and `toolchain`.
@@ -244,10 +283,14 @@ Tested on Windows x64 and Linux x64. Linux arm64 has only been run under emulati
 been run. The Mac version is new and has not been tried by hand on a Mac yet. The Android app has been run on a Galaxy S7 with Android 8, at 30 to 40 frames per second, in the
 emulator, and in a window on a Quest 3. The VR app runs at 72 frames per second on a Quest 3 in all 30 shots; it
 has not been run on a Pico. The foobar2000 panel has been tested in
-foobar2000 2.26.5 on Windows x64, in a window of its own and in fullscreen. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments
+foobar2000 2.26.5 on Windows x64, in a window of its own and in fullscreen. The Kodi add-on has been tested in Kodi 21.3 on Windows x64, at 60 frames
+per second in 1080p. Some details are guesses, because Sony's program itself is not in `earth.qrc`: comments
 in the source say which.
 
 ## License
 
 The code in this repository is under the [MIT License](LICENSE). That does not cover Sony's files: `earth.qrc` and
 everything the scripts make from it, including the `data` folder after setup, remain Sony's.
+
+The Kodi add-on is built with Kodi's own development kit, so the finished add-on as a whole is under the
+[GNU General Public License](kodi/GPL-2.0.txt), version 2 or later.

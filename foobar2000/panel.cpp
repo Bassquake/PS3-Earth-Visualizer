@@ -51,6 +51,14 @@ void setMoon(bool show)
     engine::showMoon(show);
 }
 
+cfg_bool randomOrder({ 0x18c3082b, 0x1d62, 0x41b4, { 0xb2, 0xb0, 0x59, 0xca, 0xf3, 0x2f, 0x6b, 0xea } }, false);   // of the shots
+
+void setRandom(bool random)
+{
+    randomOrder = random;
+    engine::setRandom(random);
+}
+
 void setHidden(int hide)
 {
     hidden = hide & int(Hide::Both);
@@ -246,6 +254,7 @@ void configureOnce()
     engine::configure(narrow(own), std::string(profile.get_ptr()) + "\\ps3-earth-data\\");
     setHidden(int(hidden.get()));
     setMoon(moon);
+        setRandom(randomOrder);
     updateTrack();
 }
 
@@ -420,6 +429,7 @@ private:
         else if (k == 'D') engine::act(engine::Action::Free);
         else if (k == 'U') engine::act(engine::Action::Sun);
         else if (k == 'P') engine::act(engine::Action::Pause);
+        else if (k == 'R') setRandom(!randomOrder);
         else if (k == 'M') setMoon(!moon);
         else if (k == 'I') hideNext();
         else return false;
@@ -469,7 +479,7 @@ private:
         }
         const engine::Info info = engine::info();
         const UINT running = info.status == engine::Status::Running ? MF_ENABLED : MF_GRAYED;
-        enum { Full = 1, Next, Restart, Path, Free, Sun, Pause, PerTrack, Moon, Choose, Font, Left, Right };
+        enum { Full = 1, Next, Restart, Path, Free, Sun, Pause, PerTrack, Random, Moon, Choose, Font, Left, Right };
         HMENU m = CreatePopupMenu();
         if (!info.prepared && info.status != engine::Status::Preparing && info.status != engine::Status::Starting)
         {
@@ -481,6 +491,7 @@ private:
         AppendMenuW(m, MF_STRING | running, Restart, L"Start sequence of 30 shots\tS");
         AppendMenuW(m, MF_STRING | running | (info.path ? MF_CHECKED : 0), Path, L"Start continuous 3 minute flight\tC");
         AppendMenuW(m, MF_STRING | running, Next, L"Next shot\tN");
+        AppendMenuW(m, MF_STRING | (randomOrder ? MF_CHECKED : 0), Random, L"Random\tR");
         AppendMenuW(m, MF_STRING | (shotPerTrack ? MF_CHECKED : 0), PerTrack, L"Next shot when the track changes");
         AppendMenuW(m, MF_STRING | running | (info.free ? MF_CHECKED : 0), Free, L"Drag to move the view\tD");
         AppendMenuW(m, MF_STRING | (info.free ? running : MF_GRAYED) | (info.sun ? MF_CHECKED : 0), Sun, L"Drag to move the sun instead\tU");
@@ -506,6 +517,7 @@ private:
         case Sun: engine::act(engine::Action::Sun); break;
         case Pause: engine::act(engine::Action::Pause); break;
         case PerTrack: shotPerTrack = !shotPerTrack; break;
+        case Random: setRandom(!randomOrder); break;
         case Moon: setMoon(!moon); break;
         case Choose: choose(w); break;
         case Font: chooseFont(w); break;

@@ -35,6 +35,7 @@ void prepare(const std::string& qrc);   // earth.qrc, or a folder that has it
 void setTrack(const Track& track);     // as it is now; its time goes on by itself until the next call
 void setHidden(Hide hide);
 void showMoon(bool show);
+void setRandom(bool random);  // the order of the shots
 void setFont(const std::string& file);  // copies the PS3's font for the track
 void retry();               // after Failed
 void quit();                // before foobar2000 unloads the component

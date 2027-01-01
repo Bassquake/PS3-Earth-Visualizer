@@ -26,6 +26,11 @@
           <default>true</default>
           <control type="toggle"/>
         </setting>
+        <setting id="random" type="boolean" label="30016" help="30017">
+          <level>0</level>
+          <default>false</default>
+          <control type="toggle"/>
+        </setting>
         <setting id="moon" type="boolean" label="30003" help="30004">
           <level>0</level>
           <default>false</default>

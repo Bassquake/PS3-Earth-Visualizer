@@ -13,6 +13,7 @@ struct Settings
 {
     std::string qrc;        // earth.qrc, for as long as the files from it are not there
     bool moon = false;
+    bool random = false;    // the shots in a random order
     float stars = 2;
     int maxHeight = 1080;   // draw with at most this many lines, and let Kodi enlarge that
 };
@@ -29,6 +30,7 @@ struct Place
     bool flight = false;
     int shot = 0;
     float time = 0;
+    unsigned shuffle = 0;   // the order of the shots, as in State
 };
 
 class Engine

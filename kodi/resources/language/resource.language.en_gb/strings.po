@@ -64,3 +64,11 @@ msgstr ""
 msgctxt "#30015"
 msgid "The picture fades out as the track ends. Not during the continuous 3 minute flight."
 msgstr ""
+
+msgctxt "#30016"
+msgid "Random"
+msgstr ""
+
+msgctxt "#30017"
+msgid "Play the shots in a random order. Each one is shown once before any comes again."
+msgstr ""

@@ -31,8 +31,12 @@ The file is then in dev_flash\vsh\resource\qgl in the RPCS3 folder. RPCS3 on Lin
 
 Linux
 -----
-The files can only be prepared on Windows for now. Start the Windows version there once, as above, then copy its data
-folder over the one here. It is the same for every processor. The program needs a Vulkan driver.
+The program needs a Vulkan driver. The files can only be prepared on Windows for now:
+1. On a Windows PC, start the Windows version, click it with the right mouse button and choose Save .dat file for Android.
+   The Linux version uses the same file. Copy it to the Linux computer.
+2. Unpack this package into a folder of your own, for example in your home folder, and start ps3-earth-visualizer.
+3. Click Choose file and pick the .dat file, or drop it on the window. This is only needed once. If you put the file next
+   to the program instead, it finds it by itself.
 
 Mac
 ---
@@ -49,10 +53,11 @@ Please do not share the .dat file. On Windows and Linux, please do not share the
 
 Keys
 ----
-A click with the right mouse button opens a menu with most of these. It can also save the .dat file that the Android app
-asks for, which has Sony's files in it, so do not share it.
+A click with the right mouse button opens a menu with most of these. It can also save the .dat file that the
+Linux, Mac and Android versions ask for, which has Sony's files in it, so do not share it.
 
 S           play the show (30 shots); N skips to the next one
+R           play the shots in a random order, each one once before any comes again, or in Sony's order again
 C           play the continuous 3 minute flight, or go back to the shots
 D           free camera, and D again to go back; while it is on, dragging with the left button moves the view
             and with the right button the sun, and the wheel zooms
@@ -65,8 +70,8 @@ B, E        glow, automatic exposure on and off
 F           switch between fullscreen and a window
 Esc         leave fullscreen; in a window, quit
 
-It starts in fullscreen. Start it with --window for a window, with --free for the free camera instead of the shots, or with -d for a
-window with debug information in its title.
+It starts in fullscreen. Start it with --window for a window, with --free for the free camera instead of the shots, with --random
+for the shots in a random order, or with -d for a window with debug information in its title.
 
 
 Source code: https://github.com/Bassquake/PS3_Earth_Visualiser

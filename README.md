@@ -31,8 +31,17 @@ The file is then in `dev_flash\vsh\resource\qgl` in the RPCS3 folder. RPCS3 on L
 
 The program is not signed, so Windows may say that it protected your PC: click **More info**, then **Run anyway**.
 
-On Linux the files cannot be prepared yet. Do the steps above on a Windows PC, then copy the `data` folder it made over
-the one in the Linux package.
+### Linux
+
+It needs a Vulkan driver. The files can only be prepared on Windows for now:
+
+1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android...**.
+   The Linux version uses the same file. Please do not share it.
+2. Copy that file to the Linux computer, and unpack the Linux package into a folder of your own, for example in your home folder.
+3. Start `ps3-earth-visualizer`, click **Choose file** and pick `ps3-earth-android.dat`, or drop it on the window. This is only needed
+   once. If you put the file next to the program instead, it finds it by itself.
+
+The files are kept in the `data` folder next to the program. Copying the `data` folder of the Windows version over it still works too.
 
 ### Mac
 
@@ -94,6 +103,8 @@ zoom. **U** makes dragging move the sun instead, or the view again.
 
 The show also goes on to its next shot with each new track; **Next shot when the track changes** in the menu turns that off.
 
+**R**, or **Random** in the menu, plays the shots in a random order: each one comes once before any comes again.
+
 The moon is hidden at first: **M**, or **Show moon** in the menu, shows it wherever it is in the picture.
 
 While music plays, the panel shows the track like the PS3 does: its state, cover, title, artist and album, number, time and
@@ -121,6 +132,7 @@ The add-on has these settings:
 | Setting | Does |
 |---|---|
 | **Next shot when the track changes** | The shot fades out as the track ends, and the next one starts with the next track; on at first |
+| **Random** | Plays the shots in a random order, each one once before any comes again; off at first |
 | **Show moon** | Shows the moon, which is hidden at first |
 | **Star brightness** | 2 at first |
 | **Highest resolution** | 720p to 2160p; 1080p at first. Choose a lower one if the picture is not smooth |
@@ -150,6 +162,7 @@ A click with the right mouse button opens a menu with most of these; the ticked 
 | Key | Does |
 |---|---|
 | **S** | Start the sequence of 30 shots; **N** skips to the next one, also from the free camera |
+| **R** | Play the shots in a random order, each one once before any comes again, or in Sony's order again |
 | **C** | Start the continuous 3 minute flight, or go back to the shots |
 | **D** | Free camera, from the picture that is on screen, and **D** again to go back. While it is on, dragging with the left button moves the view and with the right button the sun, and the wheel zooms |
 | **U** | In the free camera: the left button moves the sun instead, or the view again |
@@ -162,11 +175,11 @@ A click with the right mouse button opens a menu with most of these; the ticked 
 | **Esc** | Leave fullscreen; in a window, quit |
 | **I** | Shows/hides track details (FooBar only) |
 
-The program starts in fullscreen; add `--window` to start in a window, and `--free` to start with a view of the whole Earth in the free camera instead of the 30 shots. With `-d`, it starts in a window whose title also shows the scene
+The program starts in fullscreen; add `--window` to start in a window, and `--free` to start with a view of the whole Earth in the free camera instead of the 30 shots. `--random` starts with the shots in a random order. With `-d`, it starts in a window whose title also shows the scene
 (for example `shot 2a`), the frame rate and other debug information. The other options are listed in `run()` in [src/main.cpp](src/main.cpp).
 
 On Android, tap the picture to show or hide the buttons (**30 Shots** and **Flight** do the same as **S** and **C**). Tap **Drag** first to drag the view or the sun and pinch to zoom; tap **Drag** again to go back to where the shot was. **Settings**, which the app remembers, has
-**Faster** (720 lines) or **Sharper** (1080 lines, slower), and **Moon**, which is hidden at first. **Quit** is there too.
+**Faster** (720 lines) or **Sharper** (1080 lines, slower), **Moon**, which is hidden at first, and **Random**, which plays the shots in a random order. **Quit** is there too.
 
 In the VR app, point at the panel and pull the trigger to press a button. **A** or **X** goes to the next shot, and **B** or **Y** shows or
 hides the panel. After you press **Drag**, the left stick zooms in and out (up and down) and goes around the Earth sideways, and the right stick moves you around the Earth in any direction. **Move sun** makes both sticks move the sun instead. Press **Drag** again to go back to where the shot was.
@@ -178,7 +191,8 @@ hides the panel. After you press **Drag**, the left stick zooms in and out (up a
 | **Refresh rate** | Any rate that the headset offers; 72 Hz at first |
 | **Render scale** | 75% to 150% of the size the headset recommends; more is sharper and slower; 125% at first |
 | **Anti-aliasing** | Off, FXAA or FXAA strong: smooths jagged edges, such as Earth's bright rim; off at first |
-| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Sticks** opens a page where each stick's X (left and right) and Y (up and down) can be inverted. **Quit** closes the app |
+| **Show** | A **Frame rate** counter at the top of what you see, and the **Moon**; both hidden at first. **Random** plays the shots in a random order |
+| **Sticks**, **Quit** | **Sticks** opens a page where each stick's X (left and right) and Y (up and down) can be inverted. **Quit** closes the app |
 
 # Build instructions below
 _Ignore if just using my Releases._

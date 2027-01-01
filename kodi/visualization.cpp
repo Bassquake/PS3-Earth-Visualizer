@@ -51,7 +51,7 @@ struct Memory
     void save() const
     {
         std::wostringstream out;
-        out << tags << L' ' << file << L' ' << stepped << L' ' << stopped << L' ' << place.flight << L' ' << place.shot << L' ' << place.time;
+        out << tags << L' ' << file << L' ' << stepped << L' ' << stopped << L' ' << place.flight << L' ' << place.shot << L' ' << place.time << L' ' << place.shuffle;
         SetEnvironmentVariableW(MemoryName, out.str().c_str());
     }
     // Only if it was a moment ago: later the show starts from the beginning.
@@ -62,7 +62,7 @@ struct Memory
         Memory m;
         if (n == 0 || n >= 256) return m;
         std::wistringstream in(text);
-        in >> m.tags >> m.file >> m.stepped >> m.stopped >> m.place.flight >> m.place.shot >> m.place.time;
+        in >> m.tags >> m.file >> m.stepped >> m.stopped >> m.place.flight >> m.place.shot >> m.place.time >> m.place.shuffle;
         return in && GetTickCount64() - m.stopped < 10000 ? m : Memory();
     }
 };
@@ -199,6 +199,7 @@ public:
     {
         settings.qrc = kodi::addon::GetSettingString("qrc");
         settings.moon = kodi::addon::GetSettingBoolean("moon", false);
+        settings.random = kodi::addon::GetSettingBoolean("random", false);
         settings.stars = kodi::addon::GetSettingFloat("stars", 2);
         settings.maxHeight = kodi::addon::GetSettingInt("height", 1080);
         perTrack = kodi::addon::GetSettingBoolean("pertrack", true);
@@ -253,6 +254,7 @@ public:
     {
         if (name == "qrc") settings.qrc = value.GetString();
         else if (name == "moon") settings.moon = value.GetBoolean();
+        else if (name == "random") settings.random = value.GetBoolean();
         else if (name == "stars") settings.stars = value.GetFloat();
         else if (name == "height") settings.maxHeight = value.GetInt();
         else if (name == "pertrack") perTrack = value.GetBoolean();

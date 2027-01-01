@@ -126,7 +126,7 @@ inline void unpack(const std::string& path, const std::string& data)
             if ((file.first == LastFile) != last) continue;
             const std::string target = data + file.first;
             SDL_CreateDirectory(target.substr(0, target.rfind('/')).c_str());
-            if (!SDL_SaveFile(target.c_str(), all.data() + file.second.first, file.second.second)) throw std::runtime_error("There is not enough free space.");
+            if (!SDL_SaveFile(target.c_str(), all.data() + file.second.first, file.second.second)) throw std::runtime_error("Cannot save here: no space, or a read-only folder.");
         }
 }
 }

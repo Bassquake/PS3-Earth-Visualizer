@@ -2312,6 +2312,7 @@ struct State
     int sonyBefore = -1;
     int leftShot = 0;   // where the show was when the flight began
     float leftTime = 0;
+    Uint32 shuffle = 0; // what the shots are shuffled with, or 0 for Sony's order
 
     View view() const
     {
@@ -2334,6 +2335,39 @@ struct State
     static constexpr int Shots = 30;
     static std::string shotName(int i) { return std::to_string(i / 3) + std::string(i % 3 ? 1 : 0, char('a' + i % 3 - 1)); }
 
+    static std::array<int, Shots> order(Uint32 shuffle)
+    {
+        std::array<int, Shots> o;
+        for (int i = 0; i < Shots; i++) o[i] = i;
+        Uint64 random = shuffle;
+        for (int i = Shots - 1; shuffle && i > 0; i--) std::swap(o[i], o[SDL_rand_r(&random, i + 1)]);
+        return o;
+    }
+    // A new order that starts with this shot, or with any other one.
+    static Uint32 reshuffle(int shot, bool same)
+    {
+        for (;;)
+        {
+            const Uint32 s = SDL_rand_bits();
+            if (s && (order(s)[0] == shot) == same) return s;
+        }
+    }
+    // The shot that many steps after this one, or before it. Shuffled ones all come once, and then in another order.
+    static int after(int shot, int steps, Uint32& shuffle)
+    {
+        if (!shuffle) return ((shot + steps) % Shots + Shots) % Shots;
+        for (; steps != 0; steps -= steps > 0 ? 1 : -1)
+        {
+            const auto o = order(shuffle);
+            const int at = int(std::find(o.begin(), o.end(), shot) - o.begin());
+            if (steps > 0 && at == Shots - 1) { shuffle = reshuffle(shot, false); shot = order(shuffle)[0]; }
+            else shot = o[(at + (steps > 0 ? 1 : Shots - 1)) % Shots];
+        }
+        return shot;
+    }
+    // Does not change what is on now: that counts as the first of the new order.
+    void setRandom(bool on) { if (on != (shuffle != 0)) shuffle = on ? reshuffle(shot, true) : 0; }
+
     // What is on screen, for the debug title.
     std::string scene() const
     {
@@ -2348,13 +2382,20 @@ struct State
         shots = m == Show;
         still = false;
         time = 0;
-        shot = which % Shots;
+        if (m != Path) shot = which % Shots;
         path = {};
         if (m != Free) path.load(readFile(root + "camera/" + (m == Path ? "main" : shotName(shot)) + ".path"));
     }
 
+    // The show from its beginning
+    void start()
+    {
+        if (shuffle) shuffle = reshuffle(shots ? shot : -1, false);   // any shot, but not the one that is on
+        play(Show, order(shuffle)[0]);
+    }
+
     // The next shot, also from the free camera; the first one if the show was not on.
-    void next() { play(Show, shots ? shot + 1 : 0); }
+    void next() { if (shots) play(Show, after(shot, 1, shuffle)); else start(); }
 
     bool shotLooks = true;   // or the main look for everything
     Look look() const { return !shotLooks ? Look{} : mode != Free ? path.look : still ? kept : Look{}; }
@@ -2401,7 +2442,7 @@ struct State
             return;
         }
         const Mode was = still ? before : mode;
-        if (was != Path) { leftShot = was == Show ? shot : 0; leftTime = was == Show ? time : 0; }
+        if (was != Path) { leftShot = was == Show ? shot : order(shuffle)[0]; leftTime = was == Show ? time : 0; }
         play(Path);
     }
 
@@ -2447,7 +2488,7 @@ struct State
         }
         time += seconds * path.speed;
         if (time < path.length()) return false;
-        play(mode, shot + (mode == Show));
+        if (mode == Show) next(); else play(mode);
         return true;
     }
 };
@@ -2715,8 +2756,7 @@ bool prepareData(const std::string& given, bool showWindow)
 #else
     (void)given;
     (void)showWindow;
-    throw std::runtime_error("The files from the PS3 are missing. They can only be prepared on Windows for now: start the Windows version there once with your own earth.qrc, "
-                             "then copy its data folder into this folder:\n" + base);
+    throw std::runtime_error("The files from the PS3 are missing. They can only be prepared on Windows.");
 #endif
 }
 
@@ -2821,6 +2861,11 @@ void SDLCALL fileChosen(void* self, const char* const* files, int)
 }
 
 const char* const PackName = "ps3-earth-android.dat";
+#ifdef SDL_PLATFORM_ANDROID
+const char* const NoChooser = "This device has no file chooser.";
+#else
+const char* const NoChooser = "There is no file chooser. Drop the file here.";
+#endif
 
 #ifdef EARTH_VR
 bool measuring = false;   // --measure without --eyes: log the frame rate every second
@@ -2876,7 +2921,7 @@ void checkDrawing(Gpu& gpu, const std::string& path, int w, int h)
     SDL_Log("%d shaders work with %s", tried, SDL_GetGPUDeviceDriver(gpu.device));
 }
 
-// On a phone, headset or Mac: asks for the file that the Windows version saves, until there is one. False if the user quits.
+// On a phone, headset, Mac or Linux: asks for the file that the Windows version saves, until there is one. False if the user quits.
 bool touchSetup(Gpu& gpu, SDL_Window* window, Overlay& overlay, Touch& touch, Background& background)
 {
     if (exists(root + pack::LastFile)) return true;
@@ -2908,7 +2953,7 @@ bool touchSetup(Gpu& gpu, SDL_Window* window, Overlay& overlay, Touch& touch, Ba
             {
                 waiting = false;
                 if (e.user.data1) path = static_cast<const char*>(e.user.data1);
-                else if (e.user.code) problem = "This device has no file chooser.";
+                else if (e.user.code) problem = NoChooser;
                 SDL_free(e.user.data1);
             }
             touch.handle(e, window, overlay);
@@ -2940,9 +2985,10 @@ int run(int argc, char** argv)
     State state;
     State::Mode start = State::Free;   // what to play first, and from which shot
     bool freeFirst = false;            // start in the free camera instead of the show
-    int firstShot = 0;
+    int firstShot = -1;                // or the first of the order
+    bool random = false;               // the shots in a random order
     std::string screenshot, driver, given, packTo, checkTo;
-    bool fromDat = false;       // get Sony's files from the .dat file that the Windows version saves
+    bool fromDat = false;       // get Sony's files from the .dat file that the Windows version saves, as Mac and Linux do
     int maxHeight = 0;          // draw with at most this many lines, and enlarge that; 0 for no limit
     bool touch = false;         // the controls for phones and headsets
     [[maybe_unused]] bool drawnMenu = false;     // the menu that other systems than Windows have
@@ -2962,6 +3008,9 @@ int run(int argc, char** argv)
 #else
     root = std::string(SDL_GetBasePath()) + "data/";
     fullscreen = true;
+#endif
+#ifdef SDL_PLATFORM_LINUX
+    fromDat = true;         // setup.ps1 needs Windows
 #endif
 #ifdef SDL_PLATFORM_MACOS   // nothing may change inside an app, so Sony's files go to the user's Library folder
     ownRoot = root;
@@ -3005,6 +3054,7 @@ int run(int argc, char** argv)
             start = State::Show;
             firstShot = n;
         }
+        else if (a == "--random") random = true;      // the shots in a random order
         else if (a == "--main-look") state.shotLooks = false;   // instead of the look of each shot
         else if (a == "--time") state.time = std::stof(next());   // where to start on the path
         else if (a == "--screenshot") screenshot = next();
@@ -3084,9 +3134,11 @@ int run(int argc, char** argv)
     if (start == State::Free && !freeFirst && screenshot.empty() && !eyes) start = State::Show;
     auto begin = [&]
     {
+        if (random) state.setRandom(true);
         if (start == State::Free) return;
         const float time = state.time;
-        state.play(start, firstShot);
+        if (start == State::Show && firstShot < 0) state.start();
+        else state.play(start, std::max(0, firstShot));
         state.time = time;
     };
 #ifdef EARTH_VR
@@ -3104,7 +3156,7 @@ int run(int argc, char** argv)
         scene.glow = glow;
         scene.moonSize = moonSize; scene.showMoon = showMoon;
         headset::Settings given;
-        given.refresh = refresh; given.scale = int(detail * 100 + 0.5f); given.smoothing = smoothing; given.counter = counter; given.moon = showMoon;
+        given.refresh = refresh; given.scale = int(detail * 100 + 0.5f); given.smoothing = smoothing; given.counter = counter; given.moon = showMoon; given.random = random;
         headset::run(gpu, scene, state, extensions, given, begin);
         return 0;
     }
@@ -3172,11 +3224,6 @@ int run(int argc, char** argv)
     Overlay overlay(gpu, format);
     Touch fingers;
     Background background(gpu, window, fingers);
-    if (setup)
-    {
-        if (!touchSetup(gpu, window, overlay, fingers, background)) return 0;
-        begin();
-    }
     if (touch)
     {
         // What the user chose before. Those that were given when the app was started count more.
@@ -3186,7 +3233,13 @@ int run(int argc, char** argv)
         {
             if (what == "height" && value && std::find(options.begin(), options.end(), "--height") == options.end()) maxHeight = std::clamp(value, 720, 1080);
             if (what == "moon" && value) scene.showMoon = true;
+            if (what == "random" && value) random = true;
         }
+    }
+    if (setup)
+    {
+        if (!touchSetup(gpu, window, overlay, fingers, background)) return 0;
+        begin();
     }
     scene.init(format);
 
@@ -3251,7 +3304,7 @@ int run(int argc, char** argv)
     std::string shown, stats;          // the scene and measurements in the debug title
     static Uint32 saveTo = SDL_RegisterEvents(1);   // sent when the dialog for the Android file closes
 
-    enum { Show, Next, Path, Free, Sun, Pause, Settings, Back, QuitButton, Faster, Sharper, MoonButton };   // buttons
+    enum { Show, Next, Path, Free, Sun, Pause, Settings, Back, QuitButton, Faster, Sharper, MoonButton, RandomButton };   // buttons
     bool settingsOpen = false;
     const Uint64 ButtonTime = 6000000000;                   // how long they stay
     Uint64 buttonsUntil = last + ButtonTime;
@@ -3324,7 +3377,7 @@ int run(int argc, char** argv)
                 if (settingsOpen)
                 {
                     overlay.setRows({ { "Picture", { { Faster, "Faster", {}, maxHeight == 720 }, { Sharper, "Sharper", {}, maxHeight != 720 } } },
-                                      { "Show", { { MoonButton, "Moon", {}, scene.showMoon } } },
+                                      { "Show", { { MoonButton, "Moon", {}, scene.showMoon }, { RandomButton, "Random", {}, state.shuffle != 0 } } },
                                       { "", { { Back, "Back", {} }, { QuitButton, "Quit", {} } } } });
                 }
                 else
@@ -3364,15 +3417,16 @@ int run(int argc, char** argv)
     };
 
     // What the keys and the menu do
-    enum { Full = 1, Start, Flight, Following, Look, MoveSun, Still, Moon, Save, Quit };
+    enum { Full = 1, Start, Flight, Following, Random, Look, MoveSun, Still, Moon, Save, Quit };
     auto command = [&](int c)
     {
         switch (c)
         {
         case Full: setFullscreen(!fullscreen); break;
-        case Start: state.play(State::Show); state.spin = cut = true; break;
+        case Start: state.start(); state.spin = cut = true; break;
         case Flight: state.flight(); state.spin = cut = true; break;
         case Following: if (state.shots) { state.next(); state.spin = cut = true; } break;
+        case Random: state.setRandom(!state.shuffle); break;
         case Look: if (state.still) { state.leaveFree(); cut = true; } else state.goFree(); moveSun = false; break;
         case MoveSun: moveSun = !moveSun && state.isFree(); break;
         case Still: if (!state.still) state.spin = !state.spin; break;
@@ -3397,6 +3451,7 @@ int run(int argc, char** argv)
             { Start, "Start sequence of 30 shots", "S" },
             { Flight, "Start continuous 3 minute flight", "C", state.mode == State::Path },
             { Following, "Next shot", "N", false, state.shots },
+            { Random, "Random", "R", state.shuffle != 0 },
             { Look, "Drag to move the view", "D", free, state.still || !free },
             { MoveSun, "Drag to move the sun instead", "U", moveSun, free },
             { Still, "Pause", "P", !state.spin && !state.still, !state.still },
@@ -3477,6 +3532,7 @@ int run(int argc, char** argv)
                 else if (e.key.key == SDLK_C) command(Flight);
                 else if (e.key.key == SDLK_S) command(Start);
                 else if (e.key.key == SDLK_N) command(Following);
+                else if (e.key.key == SDLK_R) command(Random);
                 else if (e.key.key == SDLK_M) command(Moon);
                 else if (e.key.key == SDLK_APPLICATION && !touch)
                 {
@@ -3501,7 +3557,7 @@ int run(int argc, char** argv)
             else if (fingers.tappedPicture) buttonsUntil = visible ? 0 : now + ButtonTime;
             switch (fingers.tapped)
             {
-            case Show: state.play(State::Show); state.spin = cut = true; break;
+            case Show: state.start(); state.spin = cut = true; break;
             case Next: state.next(); state.spin = cut = true; break;
             case Path: state.play(State::Path); state.spin = cut = true; break;
             case Free: if (state.still) { state.leaveFree(); cut = true; } else state.goFree(); moveSun = false; break;
@@ -3513,11 +3569,12 @@ int run(int argc, char** argv)
             case Faster: maxHeight = 720; break;
             case Sharper: maxHeight = 1080; break;
             case MoonButton: scene.showMoon = !scene.showMoon; break;
+            case RandomButton: state.setRandom(!state.shuffle); break;
             }
             if (fingers.tapped >= Faster)
             {
                 std::ofstream out(touchSettings);
-                out << "height " << maxHeight << "\nmoon " << int(scene.showMoon) << "\n";
+                out << "height " << maxHeight << "\nmoon " << int(scene.showMoon) << "\nrandom " << int(state.shuffle != 0) << "\n";
                 if (!out.flush()) SDL_Log("the settings could not be saved");
             }
             if (now >= buttonsUntil) settingsOpen = false;

@@ -31,6 +31,7 @@ Track track;
 Uint64 trackTime = 0;                // when it was like that
 Hide hidden = Hide::Nothing;
 bool moonShown = false;
+bool randomOrder = false;
 bool quitting = false, again = false;
 Info current;
 
@@ -306,6 +307,7 @@ void work()
         std::string from, newFont;
         std::vector<Action> todo;
         float dx = 0, dy = 0, steps = 0;
+        bool random = false;
         {
             std::unique_lock lock(mutex);
             if (quitting) break;
@@ -324,6 +326,7 @@ void work()
             from.swap(qrc);
             newFont.swap(font);
             todo.swap(actions);
+            random = randomOrder;
             std::swap(dx, dragX); std::swap(dy, dragY); std::swap(steps, wheel);
         }
         try
@@ -354,7 +357,8 @@ void work()
             }
             { std::lock_guard lock(mutex); current.prepared = true; current.font = exists(root + "font.ttf"); }
             if (!earth) { setStatus(Status::Starting); earth = std::make_unique<Earth>(); }
-            if (!playing) { state.play(State::Show); playing = true; }
+            state.setRandom(random);
+            if (!playing) { state.start(); playing = true; }
             for (Action a : todo)
             {
                 if (a == Action::NewTrack && (state.mode != State::Show || !state.spin || free)) continue;
@@ -377,7 +381,9 @@ void work()
                 {
                     const bool show = state.mode == State::Show;
                     if (a == Action::Path && show) { leftShot = state.shot; leftTime = state.time; }
-                    state.play(a == Action::Path ? State::Path : State::Show, (a == Action::Next || a == Action::NewTrack) && show ? state.shot + 1 : 0);
+                    if (a == Action::Path) state.play(State::Path);
+                    else if (show && a != Action::Restart) state.next();
+                    else state.start();
                     free = moveSun = false;
                     state.spin = earth->cut = true;
                 }
@@ -514,6 +520,12 @@ void showMoon(bool show)
 {
     std::lock_guard lock(mutex);
     moonShown = show;
+}
+
+void setRandom(bool random)
+{
+    std::lock_guard lock(mutex);
+    randomOrder = random;
 }
 
 void setFont(const std::string& file)

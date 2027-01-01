@@ -194,9 +194,10 @@ struct Engine::Private
         Scene scene(gpu);
         scene.init(Canvas::Format);
         State state;
-        state.play(place.flight ? State::Path : State::Show, place.shot);
-        state.time = place.time;
-        { std::lock_guard lock(mutex); wanted = true; }
+        { std::lock_guard lock(mutex); wanted = true; now = settings; }
+        state.shuffle = place.shuffle;
+        if (now.random && !place.shuffle && !place.flight) { state.setRandom(true); state.start(); }
+        else { state.play(place.flight ? State::Path : State::Show, place.shot); state.time = place.time; }
         Picture picture;
         bool cut = true;
         float light = 0;   // on top of the fading that the show does itself; from black, also after Kodi loaded this again
@@ -225,8 +226,10 @@ struct Engine::Private
 
             if (canvas.fit(wide, high, now.maxHeight)) cut = true;
 
-            if (change) state.play(show == Engine::Show::Flight ? State::Path : State::Show);
-            else if (move != 0 && state.mode == State::Show) state.play(State::Show, ((state.shot + move) % State::Shots + State::Shots) % State::Shots);
+            state.setRandom(now.random);
+            if (change && show == Engine::Show::Flight) state.play(State::Path);
+            else if (change) state.start();
+            else if (move != 0 && state.mode == State::Show) state.play(State::Show, State::after(state.shot, move, state.shuffle));
             if (change || move != 0) { cut = true; light = 1; }
 
             scene.showMoon = now.moon;
@@ -238,7 +241,7 @@ struct Engine::Private
             const bool shots = state.mode == State::Show;
             if (leave && (!shots || light * state.fade() <= 0))   // it is black now
             {
-                if (shots) { state.play(State::Show, state.shot + 1); cut = true; light = 1; }
+                if (shots) { state.next(); cut = true; light = 1; }
                 std::lock_guard lock(mutex);
                 leaving = leave = false;
                 remaining = 1e9f;   // that was the last track
@@ -250,7 +253,7 @@ struct Engine::Private
                 const float most = shots ? std::clamp((ending - 0.3f) / 2, 0.0f, 1.0f) : 1;
                 light = std::min(most, light + dt);
             }
-            place = { state.mode == State::Path, state.shot, state.time };
+            place = { state.mode == State::Path, state.shot, state.time, state.shuffle };
             scene.fade = state.fade() * light;
             const View view = state.view();
             if (scene.setLook(state.look())) cut = true;
@@ -369,7 +372,7 @@ Place Engine::place() const
 {
     Place now = p->place;
     const int steps = p->steps + p->leaving;
-    if (steps != 0 && !now.flight) now = { false, ((now.shot + steps) % State::Shots + State::Shots) % State::Shots, 0 };   // asked for just before stopping
+    if (steps != 0 && !now.flight) { now.shot = State::after(now.shot, steps, now.shuffle); now.time = 0; }   // asked for just before stopping
     return now;
 }
 

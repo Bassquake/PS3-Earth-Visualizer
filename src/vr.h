@@ -50,6 +50,7 @@ struct Settings
     int smoothing = -1;     // of jagged edges, from 0 to 2, or -1 for the usual, 0
     bool counter = false;   // shows the frame rate
     bool moon = false;      // shows the moon
+    bool random = false;    // the shots in a random order
     int invert = 0;         // the sticks: 1 and 2 for the left one's x and y, 4 and 8 for the right one's
 
     static std::string file() { return root + "vr_settings.txt"; }
@@ -66,6 +67,7 @@ struct Settings
             if (name == "smoothing" && smoothing < 0) smoothing = std::clamp(value, 0, 2);
             if (name == "counter" && value) counter = true;
             if (name == "moon" && value) moon = true;
+            if (name == "random" && value) random = true;
             if (name == "inverted") invert = value & 15;   // "invert" was for sticks that went the other way sideways
         }
         if (!refresh) refresh = 72;   // if the headset has it
@@ -75,7 +77,7 @@ struct Settings
     void save() const
     {
         std::ofstream out(file());
-        out << "refresh " << refresh << "\nscale " << scale << "\nsmoothing " << smoothing << "\ncounter " << int(counter) << "\nmoon " << int(moon) << "\ninverted " << invert << "\n";
+        out << "refresh " << refresh << "\nscale " << scale << "\nsmoothing " << smoothing << "\ncounter " << int(counter) << "\nmoon " << int(moon) << "\nrandom " << int(random) << "\ninverted " << invert << "\n";
         if (!out.flush()) SDL_Log("headset: the settings could not be saved");
     }
 };
@@ -525,6 +527,7 @@ private:
 void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Settings settings, const std::function<void()>& start)
 {
     settings.load();
+    state.setRandom(settings.random);
 
     Session xr(gpu, extensions, settings);
     Overlay overlay(gpu, Session::Format);
@@ -537,7 +540,7 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
     counter.resize(Session::CounterW, Session::CounterH, 140, 24);
     counter.top = 8;
     static Uint32 chosen = SDL_RegisterEvents(1);
-    enum { Show, Next, Path, Free, Sun, Pause, Choose, Options, Back, Quit, Counter, Moon, Sticks, Invert = 100, Refresh = 1000, Scale = 2000, Smooth = 3000 };   // the last four plus a value
+    enum { Show, Next, Path, Free, Sun, Pause, Choose, Options, Back, Quit, Counter, Moon, Random, Sticks, Invert = 100, Refresh = 1000, Scale = 2000, Smooth = 3000 };   // the last four plus a value
     enum { Setup, Loading, Playing } stage = exists(root + pack::LastFile) ? Loading : Setup;
     bool visible = true, placed = false, waiting = false, cut = true, options = false, sticks = false, moveSun = false;   // options: the panel shows the settings; sticks: those of the sticks; moveSun: the sticks move the sun, not the view
     int hand = 1, pressed = -1, rate = 0, frames = 0, loading = 0;
@@ -616,7 +619,7 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
         }
         if (stage == Playing)
         {
-            if (tapped == Show) { state.play(State::Show); state.spin = cut = true; }
+            if (tapped == Show) { state.start(); state.spin = cut = true; }
             if (tapped == Next || xr.next) { state.next(); state.spin = cut = true; }
             if (tapped == Path) { state.play(State::Path); state.spin = cut = true; }
             if (tapped == Free) { if (state.still) { state.leaveFree(); cut = true; } else state.goFree(); moveSun = false; }
@@ -631,10 +634,12 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
             if (tapped == Counter) settings.counter = !settings.counter;
             if (tapped == Moon) settings.moon = !settings.moon;
             scene.showMoon = settings.moon;
+            if (tapped == Random) settings.random = !settings.random;
+            state.setRandom(settings.random);
             if (tapped >= Smooth) settings.smoothing = tapped - Smooth;
             else if (tapped >= Scale) settings.scale = tapped - Scale;
             else if (tapped >= Refresh) { settings.refresh = tapped - Refresh; xr.setRate(settings.refresh); }
-            if (tapped == Counter || tapped == Moon || inverted || tapped >= Refresh) settings.save();
+            if (tapped == Counter || tapped == Moon || tapped == Random || inverted || tapped >= Refresh) settings.save();
             const auto way = [&](int bit) { return settings.invert & bit ? -1.0f : 1.0f; };
             const SDL_FPoint left{ xr.hands[0].x * way(1), xr.hands[0].y * way(2) }, right{ xr.hands[1].x * way(4), xr.hands[1].y * way(8) };
             if (state.isFree() && moveSun) state.dragSun(-(left.x + right.x) * 40 * dt / 216, -(left.y + right.y) * 20 * dt / 72);   // either stick
@@ -682,7 +687,8 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
                 for (int s : { 75, 100, 125, 150 }) rows.back().buttons.push_back({ Scale + s, std::to_string(s) + "%", {}, s == settings.scale });
                 rows.push_back({ "Anti-aliasing", {} });
                 for (int s : { 0, 1, 2 }) rows.back().buttons.push_back({ Smooth + s, s == 0 ? "Off" : s == 1 ? "FXAA" : "FXAA strong", {}, s == settings.smoothing });
-                rows.push_back({ "Show", { { Counter, "Frame rate", {}, settings.counter }, { Moon, "Moon", {}, settings.moon }, { Sticks, "Sticks", {} }, { Back, "Back", {} }, { Quit, "Quit", {} } } });
+                rows.push_back({ "Show", { { Counter, "Frame rate", {}, settings.counter }, { Moon, "Moon", {}, settings.moon }, { Random, "Random", {}, settings.random } } });
+                rows.push_back({ "", { { Sticks, "Sticks", {} }, { Back, "Back", {} }, { Quit, "Quit", {} } } });
                 overlay.setRows(rows);
                 overlay.lines = { std::to_string(xr.w) + " x " + std::to_string(xr.h) + " for each eye, " + std::to_string(rate) + " frames per second",
                                   "If the picture stutters, choose less." };

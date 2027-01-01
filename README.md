@@ -8,7 +8,7 @@ converted for Vulkan, Direct3D 12 and Metal, and Sony's camera paths and setting
 This is an unofficial project and is not connected with Sony. 
 
 > [!IMPORTANT]
-> Sony's files are not included: you need your own copy of `earth.qrc` from a PS3. In an unpacked firmware it is in `dev_flash\vsh\resource\qgl` if you use [RPCS3](https://rpcs3.net/).
+> Sony's files are not included: you need your own copy of `earth.qrc` from a PS3 and a Windows pc to convert the file (only need to do this once). In an unpacked firmware it is in `dev_flash\vsh\resource\qgl` if you use [RPCS3](https://rpcs3.net/). If you want to run on Linux, Android, Mac or VR then to convert the earth.grc to .dat format, right click while visualization is running on Windows and choose **Save .dat file for Android/Linux/Mac/VR...** and copy that over to the device you want to use.
 
 ## Use a release
 

@@ -32,7 +32,8 @@ The file is then in dev_flash\vsh\resource\qgl in the RPCS3 folder. RPCS3 on Lin
 Linux
 -----
 The program needs a Vulkan driver. The files can only be prepared on Windows for now:
-1. On a Windows PC, start the Windows version, click it with the right mouse button and choose Save .dat file for Android.
+1. On a Windows PC, start the Windows version, click it with the right mouse button and choose
+   Save .dat file for Android/Linux/Mac/VR.
    The Linux version uses the same file. Copy it to the Linux computer.
 2. Unpack this package into a folder of your own, for example in your home folder, and start ps3-earth-visualizer.
 3. Click Choose file and pick the .dat file, or drop it on the window. This is only needed once. If you put the file next
@@ -40,7 +41,8 @@ The program needs a Vulkan driver. The files can only be prepared on Windows for
 
 Mac
 ---
-1. On a Windows PC, start the Windows version, click it with the right mouse button and choose Save .dat file for Android.
+1. On a Windows PC, start the Windows version, click it with the right mouse button and choose
+   Save .dat file for Android/Linux/Mac/VR.
    The Mac app uses the same file. Copy it to the Mac.
 2. Open PS3 Earth Visualizer. macOS stops it the first time, because it is not signed by a registered developer: go to
    System Settings, Privacy & Security, scroll down and click Open Anyway.

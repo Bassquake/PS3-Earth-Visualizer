@@ -707,7 +707,7 @@ void run(Gpu& gpu, Scene& scene, State& state, const Extensions& extensions, Set
             else if (stage == Setup)
             {
                 overlay.setButtons({ { Choose, "Choose file" } });
-                overlay.lines = { AppName, "", "This app needs files from your own PS3 firmware.", "", "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android...\".",
+                overlay.lines = { AppName, "", "This app needs files from your own PS3 firmware.", "", "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android/Linux/Mac/VR...\".",
                                   "2. Copy the file it saves to this headset.", "3. Choose that file here.", "", problem.empty() ? "" : "!" + problem };
             }
             else { overlay.setButtons({}); overlay.lines = { AppName, "", "", "Loading..." }; }

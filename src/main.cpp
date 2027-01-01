@@ -2881,7 +2881,7 @@ void showSetup(Overlay& overlay, int w, int h, const std::string& problem)
 #endif
     overlay.resize(w, h);
     overlay.lines = { AppName, "", "", "This app needs files from your own PS3 firmware.", "",
-                      "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android...\".", copy,
+                      "1. On a Windows PC, right-click in this program and choose", "\"Save .dat file for Android/Linux/Mac/VR...\".", copy,
                       choose, "", "", problem.empty() ? "" : "!" + problem };
     overlay.setButtons({ { 0, "Choose file" } });
 }
@@ -3084,7 +3084,7 @@ int run(int argc, char** argv)
             return 0;
         }
 #endif
-        else if (a == "--pack") packTo = next();      // save the file for Android and quit
+        else if (a == "--pack") packTo = next();      // save the .dat file and quit
         else if (a == "--measure") measure = true;    // log how long each step of drawing takes, and quit
         else if (a == "--detail") detail = std::clamp(std::stof(next()), 0.3f, 1.5f);
         else if (a == "--refresh") refresh = std::max(0, std::stoi(next()));
@@ -3433,7 +3433,7 @@ int run(int argc, char** argv)
         case Moon: scene.showMoon = !scene.showMoon; break;
         case Save:
         {
-            static const SDL_DialogFileFilter filters[] = { { "File for Android", "dat" } };
+            static const SDL_DialogFileFilter filters[] = { { "File for Android/Linux/Mac/VR", "dat" } };
             if (fullscreen) setFullscreen(false);
             SDL_ShowSaveFileDialog(fileChosen, &saveTo, window, filters, 1, PackName);
             break;
@@ -3456,7 +3456,7 @@ int run(int argc, char** argv)
             { MoveSun, "Drag to move the sun instead", "U", moveSun, free },
             { Still, "Pause", "P", !state.spin && !state.still, !state.still },
             { Moon, "Show moon", "M", scene.showMoon }, {},
-            { Save, "Save .dat file for Android...", "" },
+            { Save, "Save .dat file for Android/Linux/Mac/VR...", "" },
             { Quit, "Quit", "" } };
 #if defined(_WIN32) && !defined(EARTH_PANEL)
         if (!drawnMenu)

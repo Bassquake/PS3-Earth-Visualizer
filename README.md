@@ -35,7 +35,7 @@ The program is not signed, so Windows may say that it protected your PC: click *
 
 It needs a Vulkan driver. The files can only be prepared on Windows for now:
 
-1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android...**.
+1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android/Linux/Mac/VR...**.
    The Linux version uses the same file. Please do not share it.
 2. Copy that file to the Linux computer, and unpack the Linux package into a folder of your own, for example in your home folder.
 3. Start `ps3-earth-visualizer`, click **Choose file** and pick `ps3-earth-android.dat`, or drop it on the window. This is only needed
@@ -47,7 +47,7 @@ The files are kept in the `data` folder next to the program. Copying the `data` 
 
 One app for Macs with an Intel or Apple chip, with macOS 11 or later. It is new and experimental.
 
-1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android...**.
+1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android/Linux/Mac/VR...**.
    The Mac app uses the same file. Please do not share it.
 2. Copy that file to the Mac, and unpack the Mac zip there. Move **PS3 Earth Visualizer** to **Applications** if you like.
 3. Open the app. It is not signed by a registered developer, so macOS stops it the first time. Go to
@@ -62,7 +62,7 @@ click with two fingers, or with **Control** held down, opens the menu.
 The app needs Android 8.0 or later and a graphics chip with Vulkan. On a headset it runs in a flat window;
 the separate VR app below shows the Earth in depth all around you.
 
-1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android...**. It saves `ps3-earth-android.dat`, which has everything
+1. On a Windows PC, start `ps3-earth-visualizer.exe`, click it with the right mouse button and choose **Save .dat file for Android/Linux/Mac/VR...**. It saves `ps3-earth-android.dat`, which has everything
    that was made from your `earth.qrc`. Please do not share that file.
 2. Copy that file to the device, for example to its Download folder.
 3. Copy the APK to the device and open it there to install it. Android asks you to allow that first. On a headset, install it

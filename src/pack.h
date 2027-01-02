@@ -91,7 +91,7 @@ inline void unpack(const std::string& path, const std::string& data)
         all.append(part.data(), n);
     }
     SDL_CloseIO(io);
-    if (!right) throw std::runtime_error("That is not ps3-earth-android.dat.");
+    if (!right) throw std::runtime_error("That is not earth.dat.");
 
     auto number = [&](size_t at)
     {

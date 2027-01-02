@@ -2860,7 +2860,7 @@ void SDLCALL fileChosen(void* self, const char* const* files, int)
     if (!SDL_PushEvent(&e)) SDL_free(e.user.data1);
 }
 
-const char* const PackName = "ps3-earth-android.dat";
+const char* const PackName = "earth.dat";
 #ifdef SDL_PLATFORM_ANDROID
 const char* const NoChooser = "This device has no file chooser.";
 #else

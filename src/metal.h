@@ -1,5 +1,5 @@
 // Turns a shader for Vulkan (SPIR-V) into one for Apple's Metal, when the program starts. That way a Mac can use the same
-// ps3-earth-android.dat as other devices. Included by main.cpp when EARTH_METAL is set.
+// earth.dat as other devices. Included by main.cpp when EARTH_METAL is set.
 
 #pragma once
 
